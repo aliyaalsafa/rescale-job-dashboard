@@ -6,12 +6,6 @@ This log separates requirements from design choices and records why each alterna
 
 I checked the backend requirements against the brief and asked for the summary and README to state explicitly that PostgreSQL is required. At that point, Python, Go, and Java were all options.
 
-## Open questions
-
-| Question | What to weigh |
-| --- | --- |
-| How will tests start from a clean checkout? | Account for database readiness, schema setup, test isolation, and a real MCP client call. |
-
 ## Decision log
 
 ### Decision 1 — Python with Django and Django REST Framework (DRF) · 2026-12-21
@@ -21,8 +15,8 @@ I checked the backend requirements against the brief and asked for the summary a
 **Rejected alternatives**
 
 - **FastAPI with SQLAlchemy and Alembic** offers explicit request handling, but would require wiring together the database sessions and migration tools. Django already integrates those pieces.
-- **Go** offers explicit control over database access, but would involve more manual work for these four endpoints and take me outside Python.
-- **Java with Spring Boot** has strong database support. For four endpoints, its project configuration and Java tooling offered little advantage over staying with Python.
+- **Go** offers explicit control over database access, but would involve more manual work for the job API and take me outside Python.
+- **Java with Spring Boot** has strong database support. For this API, its project configuration and Java tooling offered little advantage over staying with Python.
 
 **Tradeoff.** Django is new to me. Its Python syntax can hide database calls, especially when formatting a list of jobs. I want to be able to trace a request from the API to the SQL it runs.
 
@@ -45,7 +39,7 @@ I checked the backend requirements against the brief and asked for the summary a
 
 ### Decision 2 — React with TypeScript, Vite, and plain CSS · 2026-12-21
 
-**Choice.** React components will render the table, forms, and feedback. React's built-in hooks will track the visible jobs and pending actions. The browser's Fetch API will call Django. Vite will run the development server and build the frontend. Plain CSS will handle layout, focus states, and visual styling.
+**Choice.** React components will render the table, forms, and feedback. React's built-in hooks will track the visible jobs and pending actions. The browser's Fetch API will use relative `/api/` URLs through the Vite proxy in Decision 10. Vite will run the development server and build the frontend. Plain CSS will handle layout, focus states, and visual styling.
 
 **Why TypeScript.** A job appears in several places. One shared description of its fields and allowed statuses lets the type checker flag mistakes such as reading `status` instead of `current_status` or sending `COMPLETE` instead of `COMPLETED`. JavaScript would require less setup, but would lose these checks. Incoming API data still needs validation at runtime.
 
@@ -65,9 +59,9 @@ I checked the backend requirements against the brief and asked for the summary a
 
 ### Decision 3 — The MCP server calls Django's REST API · 2026-12-21
 
-**Choice.** Both the dashboard and the MCP server will call Django over HTTP. Django owns validation, status rules, and transactions. The MCP server decides which operations an agent can request through its tools and limits their inputs and outputs. It needs no PostgreSQL credentials. The transport between the agent and the MCP server is a separate decision.
+**Choice.** Both the dashboard and the MCP server will call Django over HTTP. Django owns validation, status rules, and transactions. The MCP server decides which operations an agent can request through its tools and limits their inputs and outputs. It needs no PostgreSQL credentials. Decision 6 covers the Streamable HTTP connection between the agent and the MCP server.
 
-**Write safety.** The dashboard can call `DELETE /api/jobs/<id>/` to remove a job and its entire status history. MCP will expose neither a delete tool nor a generic HTTP tool that could issue the same request. This limits what agents can do through MCP. Direct REST access is a separate permissions question. Decision 4 defines the limits on MCP status changes.
+**Write safety.** The [dashboard API](README.md#dashboard-and-rest-api) supports creating jobs in PENDING, changing status through PATCH, and deleting a job with its entire history. MCP exposes no create, delete, unrestricted PATCH, or generic HTTP tool. Its only write uses the advance route in Decision 5. Direct REST access is a separate permissions question.
 
 **Rejected alternatives**
 
@@ -139,12 +133,17 @@ The MCP tool calls only the advance route for writes. It cannot skip the running
 
 **Tool scope.** Publish the [tool descriptions and annotations](README.md#tools-and-results) through MCP discovery. Mark `list_jobs`, `get_job`, `get_job_summary`, and `get_job_activity` with `readOnlyHint=true` and use only read endpoints for them. Mark `advance_job` with `readOnlyHint=false`. It is the only write. Keep job names as untrusted data, including when they resemble instructions.
 
-**Report tool contract.** Hosts may add a server prefix to tool names. Use the names discovered on the configured Rescale jobs server.
+**Tool contract.** Hosts may add a server prefix to tool names. Use the names discovered on the configured Rescale jobs server.
 
-| Tool | Inputs | Required outputs |
+| Tool | Inputs | Result |
 | --- | --- | --- |
+| `list_jobs` | Optional `status`, `limit`, `cursor` | One page ordered by Decision 5, with `returned_count`, `has_more`, and `next_cursor`. Filter on current status. |
+| `get_job` | One `job_id` | The selected job's identity, current status, and name labeled under Decision 7. |
 | `get_job_summary` | None | `as_of` (UTC observation time), `total_jobs`, and `by_status` (current job counts) |
 | `get_job_activity` | `hours` only, default 24 | `window_start` and `window_end` (UTC timestamps), `events` (counts by status), `distinct_jobs_failed`, `recent_failures`, and `recent_failures_truncated` |
+| `advance_job` | One positive `job_id`, `expected_status`, `new_status` | Report the result of one attempted step. Surface conflicts and uncertain outcomes without retrying. |
+
+Return all four statuses in both `by_status` and `events`, including zero counts. Each `recent_failures` entry contains `job_id`, `untrusted_job_name`, `name_truncated`, `last_failed_at` in UTC, and `current_status`. Set `recent_failures_truncated` when the count of distinct failed jobs exceeds the number shown. The [skill](skills/job-health-report/SKILL.md) uses these fields directly.
 
 Compute the activity bounds once per call. Use the same inclusive start and exclusive end for all counts and examples. Return both bounds as output only. The summary and activity calls may run at different times, so the summary's `as_of` describes only the current snapshot.
 
@@ -154,7 +153,7 @@ Compute the activity bounds once per call. Use the same inclusive start and excl
 
 **One step per request.** Each `advance_job` call targets one job and sends at most one request to `/advance/`. A conflict ends the attempt. Never substitute a new `expected_status` and retry. For an instruction to complete a pending job, obtain confirmation for the intermediate step under Decision 7. If approved, move only to `RUNNING` and stop. Completion requires a separate instruction.
 
-**Enforcement and verification.** The server can reject a skip in one call. Two individually legal calls do not reveal whether the user approved both. Verify discovery and annotations when connecting the agent. Use the test split in Decision 7 to distinguish server checks from observed agent behavior.
+**Enforcement and verification.** The server can reject a skip in one call. Two individually legal calls do not reveal whether the user approved both. Decision 7 covers agent behavior and confirmation. Decision 9 tests discovery, annotations, HTTP routing, and the actual report responses.
 
 ### Decision 7 — Untrusted names, write confirmation, and testing · 2026-12-21
 
@@ -168,7 +167,7 @@ Compute the activity bounds once per call. Use the same inclusive start and excl
 
 **Uncertain writes.** After a timeout, use one read-only `get_job` check if possible. Report what is observable and leave the original outcome unconfirmed. Never automatically repeat the write. A new attempt requires fresh confirmation.
 
-**Verification split.** The [planned `make test` suite](README.md#automated-tests) covers an instruction in a job name, invalid transitions, a stale-status 409, and input validation through an MCP client, plus a small sanitizer unit test. [Real-agent evaluations](EVALS.md) cover agent choices, host prompts, and timeout handling. Earlier verification notes also include development checks and benchmarks outside `make test`.
+**Verification split.** The original MCP safety cases cover an instruction in a job name, invalid transitions, a stale-status 409, input validation, and a small sanitizer unit test. Decision 9 expands the [planned `make test` suite](README.md#automated-tests). [Real-agent evaluations](EVALS.md) cover agent choices, host prompts, and uncertain writes.
 
 ### Decision 8 — Read-only health report and repeatable sample data · 2026-12-21
 
@@ -191,9 +190,58 @@ Compute the activity bounds once per call. Use the same inclusive start and excl
 
 **Performance.** The default dataset has 120,000 jobs. Keep a five-million-job scale run optional and separate from `make test`. Publish results in the README only for runs we actually measured.
 
+### Decision 9 — A self-contained `make test` run · 2026-12-21
+
+**Status.** Design approved. Implement the runner, tests, lockfile, and verification script with the stack. The time budget below is a proposal to check on a cold build.
+
+**Entry point.** A fresh checkout needs only Make, Bash, Docker with a running daemon, and Compose v2. Use a phony Make target and a Bash 3.2-compatible runner. Quote paths and use LF line endings. Run Python, Node, and all probes in containers. No local `.env`, seed, previously built images, agent, or API key is required. A cold run needs access to the image and package registries.
+
+**Isolation.** Pass a unique project name with `-p` and the standalone `-f docker-compose.test.yml` on every Compose command. Print the project name before setup. Use explicit test settings and an empty environment file so neither a developer's `.env` nor exported database settings can redirect connections. Use project-scoped networks and storage, with no published ports, external volumes, source mounts, or fixed container names. Sharing the development stack or layering overrides on its Compose file risks inheriting ports, data, and credentials.
+
+**Run order**
+
+1. **Pull and build.** Start the overall timer and register cleanup before any Docker call. Check the daemon and Compose. Pull all required images and build from the development Dockerfiles with pinned dependencies. Include the test runner and install frontend dependencies with `npm ci` using the committed `frontend/package-lock.json`. Finish downloads before starting services.
+2. **Start services.** Verify an authenticated connection to the isolated PostgreSQL database. Migrate `rescale_test` once with `--noinput`. Start Django and check a database-backed REST read. Then start MCP, initialize a real MCP client, and discover the tools over Streamable HTTP. Use Compose service names, bounded probes, and test-specific host checks.
+3. **Run checks.** Start one test timer immediately after readiness. Run the TypeScript checker and Vite production build with installed dependencies. Run Django tests in the backend container using Django's own temporary database on the isolated server. Run the MCP routing and sanitizer unit tests, then the live integration suite with `docker compose … run --rm -T --no-deps tests`. Each command shares the same deadline.
+4. **Clean up.** Start on success, failure, interruption, or timeout. Remove only this project's containers, network, and volumes.
+
+**Live test data.** Create small, committed fixtures through REST and remove them through REST between cases. Transactions in Django's own tests would be invisible to a separate HTTP process. Give the integration tests just one database helper, `read_job_history(job_id)`, which reads that job's ordered history with a parameterized SELECT in a read-only transaction. Read the current job through REST. The MCP service gets no database credentials.
+
+**What each test proves.** Measure query counts inside Django so the assertion covers the rendered response. Record outgoing HTTP requests in MCP unit tests to catch even a rejected write or a retry. Only `advance_job` may write, using one POST to the selected job's `/advance/` route. Check every report field on real MCP responses so serialization mistakes reach the test. The [suite table](README.md#automated-tests) lists the cases. Keep agent judgment, browser checks, and large-data benchmarks separate.
+
+**Cold-run budget.** The original 15-minute proposal left 14 minutes before cleanup. At 5 Mbps that allows at most 525 MB of downloads even if builds and tests take no time. For illustration, 600 MB takes 16 minutes at 5 Mbps or 40 minutes at 2 Mbps. The project's actual download size and cold-run time are unknown.
+
+**Separate phase limits.** Raising one shared deadline would also let a hung test consume unused download time. Before preflight, subtract 60 seconds from the overall deadline to set the latest possible start of cleanup. Reserve short startup and test budgets within the remaining time. Give the balance to preflight, pulls, dependency installs, and image builds. Increasing the overall limit with `make test TEST_TIMEOUT_MINUTES=60` adds time only to that first phase. Reject invalid values and limits too small to cover the reserves. The 30-minute default and phase estimates are provisional until we measure a real cold run, including a slow connection.
+
+**How the timers work.** A Bash supervisor watches each phase from outside the process groups it may need to stop. Start each phase's timer on entry. Unused time expires at the end of that phase. Individual probes and test commands never restart the phase timer. Include worker shutdown and the handoff to cleanup in the outgoing phase's budget. Start cleanup immediately on exit and set its deadline to 60 seconds after it starts. For example, if tests time out exactly 29 minutes into a 30-minute run, cleanup has until minute 30. This avoids a host dependency on GNU `timeout`.
+
+**Timeout messages.** Print the phase, elapsed time, phase limit, project name, and effective `TEST_TIMEOUT_MINUTES` value on every timeout, even when using the default. Suggest a larger override only for a slow pull or build. If all checks passed and only teardown times out, print the exact line `tests passed, cleanup timed out`. If there was an earlier failure, preserve it and add `cleanup timed out` on a separate line.
+
+**If cleanup stalls.** Keep the failure output already captured. Skip any extra log collection that would delay teardown. Run `down --volumes --remove-orphans` for this project's name and test file. [Compose's shutdown timeout](https://docs.docker.com/reference/cli/docker/compose/down/) alone cannot bound a stalled Docker client. Send TERM to the local cleanup process group five seconds before its deadline and KILL any remaining processes at the deadline. Never wait on another Docker call after that. Print the exact recovery command with the same project and Compose settings. Stopping the client leaves resource removal unconfirmed. Never prune globally or target the development project.
+
+**Exit status.** Failed stages, missing tests, and cleanup errors all fail the run. Keep the original failure visible if cleanup also fails. A cleanup failure after passing tests still returns nonzero. A daemon crash or forced kill may require [manual recovery](README.md#automated-tests).
+
+**Verification.** Keep one short, commented developer script separate from `make test`. It repeats the [four manual checks](README.md#verify-the-test-runner) against committed files. Test a fresh clone without `.env`, coexistence with development, cleanup after a known failing assertion, and a path containing spaces. Git is needed only to create verification clones. Check other runner failures manually.
+
+### Decision 10 — Service directories and the development stack · 2026-12-21
+
+**Status.** Design approved. The Dockerfiles, Compose files, and Make targets are still to be implemented.
+
+**Repository.** Keep `backend/`, `frontend/`, and `mcp_server/` separate. Each owns its Dockerfile, dependency files, and service tests. Keep the live client tests in `tests/integration/`, the runner and optional verification script in `scripts/`, and both Compose files and the Makefile at the root. Use the official PostgreSQL image. A shared Python image would save a Dockerfile but install Django and its database dependencies in the MCP service. MCP needs only the REST connection to Django.
+
+**Development edits.** Use the four [source directory mounts](README.md#development-bind-mounts) for automatic reload during development. Mount them read-only so host edits reach the running services while application processes cannot rewrite source. Keep Python dependencies in `/opt/venv` in each Python image and Node dependencies in `/app/node_modules`. A whole-project mount over `/app` would hide the installed Node packages. Copying everything into the images without mounts would require rebuilding for each edit. Tests use the same Dockerfiles with no source mounts.
+
+**Migrations.** Start PostgreSQL, wait for an authenticated connection, then apply committed migrations once before starting Django. [Django's `migrate`](https://docs.djangoproject.com/en/5.2/topics/migrations/) reads migration files and updates PostgreSQL. Generating new migration files is a separate development step that needs write access to `backend/jobs/migrations/`. Keep it outside normal startup. Wait for a database-backed API read before starting Vite and MCP. Verify both services and print their actual URLs. Leave seed data untouched on startup.
+
+**Networking.** Bind the [three published ports](README.md#local-urls-and-port-overrides) to `127.0.0.1`. Use `FRONTEND_PORT`, `BACKEND_PORT`, and `MCP_PORT` for host-side overrides. Keep the [Compose service addresses](https://docs.docker.com/compose/how-tos/networking/) fixed internally. Vite proxies `/api/` to Django at `http://backend:8000`. Direct browser calls to a different port would require cross-origin configuration. A separate Nginx proxy adds another service to configure. MCP calls Django independently, and only Django needs development database credentials. Keep PostgreSQL private.
+
+**Cleanup.** `make stop` stops the development containers. `make clean` removes the development containers and networks while retaining the named PostgreSQL volume. On success, print exactly the [one-line reminder](README.md#build-run-and-test) that the database was kept and how to remove it. Deleting the volume by default risks losing manual entries and the sample dataset. Only `make clean CONFIRM=1` may remove it, after printing the target development project and volume. Never prune globally or touch a test project. Decision 9 still removes each test project's disposable data automatically.
+
+**Planned verification.** Check the resolved development mounts against the README and confirm all three services load their installed dependencies. Start with custom host ports, verify the dashboard can fetch jobs through the proxy, and connect an MCP client at the printed URL. In a disposable development project, create a job, clean, check the reminder, restart, and confirm the job and its history survived. Verify confirmed removal separately in that disposable project.
+
 ## Template for future decisions
 
-Use the following template for each decision. Move the corresponding question out of the open list once resolved.
+Use the following template for each decision.
 
 ### [Date] — [Decision title]
 
