@@ -140,7 +140,7 @@ The MCP tool calls only the advance route for writes. It cannot skip the running
 | `list_jobs` | Optional `status`, `limit`, `cursor` | One page ordered by Decision 5, with `returned_count`, `has_more`, and `next_cursor`. Filter on current status. |
 | `get_job` | One `job_id` | The selected job's identity, current status, and name labeled under Decision 7. |
 | `get_job_summary` | None | `as_of` (UTC observation time), `total_jobs`, and `by_status` (current job counts) |
-| `get_job_activity` | `hours` only, default 24 | `window_start` and `window_end` (UTC timestamps), `events` (counts by status), `distinct_jobs_failed`, `recent_failures`, and `recent_failures_truncated` |
+| `get_job_activity` | `hours` only, 1–168, default 24 | `window_start` and `window_end` (UTC timestamps), `events` (counts by status), `distinct_jobs_failed`, `recent_failures`, and `recent_failures_truncated` |
 | `advance_job` | One positive `job_id`, `expected_status`, `new_status` | Report the result of one attempted step. Surface conflicts and uncertain outcomes without retrying. |
 
 Return all four statuses in both `by_status` and `events`, including zero counts. Each `recent_failures` entry contains `job_id`, `untrusted_job_name`, `name_truncated`, `last_failed_at` in UTC, and `current_status`. Set `recent_failures_truncated` when the count of distinct failed jobs exceeds the number shown. The [skill](skills/job-health-report/SKILL.md) uses these fields directly.
@@ -192,7 +192,7 @@ Compute the activity bounds once per call. Use the same inclusive start and excl
 
 ### Decision 9 — A self-contained `make test` run · 2026-12-21
 
-**Status.** Phase 1 added the isolated runner, Django health tests, and four developer verification scenarios. Phase 2 added tests for job models and transactional writes. Phase 3A covers individual job operations and pagination over HTTP. Reports, frontend, and MCP checks remain planned. The [current timeout budgets](README.md#test-timeouts) are provisional until we measure the full stack.
+**Status.** Phase 1 added the isolated runner, Django health tests, and four developer verification scenarios. Phase 2 added tests for job models and transactional writes. Phase 3A covers individual job operations and pagination over HTTP. Phase 3B covers report counts and snapshot consistency. Frontend and MCP checks remain planned. The [current timeout budgets](README.md#test-timeouts) are provisional until we measure the full stack.
 
 **Entry point.** A fresh checkout needs only Make, Bash, Docker with a running daemon, and Compose v2. Use a phony Make target and a Bash 3.2-compatible runner. Quote paths and use LF line endings. Run Python, Node, and all probes in containers. No local `.env`, seed, previously built images, agent, or API key is required. A cold run needs access to the image and package registries.
 
@@ -271,13 +271,27 @@ Compute the activity bounds once per call. Use the same inclusive start and excl
 
 **Request handling.** Use explicit [APIView methods](backend/jobs/views.py) with separate [input and output serializers](backend/jobs/serializers.py). A ModelViewSet generates more operations than we need and would require replacing its default writes. Function-based views would combine several HTTP methods in a single function. Each method here selects its own Phase 2 service. Unknown fields fail validation so a typo in `expected_status` cannot silently bypass the stale-write check.
 
-**Errors.** The previous decision specified HTTP 409 for stale writes. The [shared handler](backend/config/errors.py) now standardizes `code`, `message`, and `details` across responses, including framework and health errors. A conflict puts the expected and observed statuses in `details`. PATCH accepts just `{"status":"RUNNING"}`. The advance route requires an expectation.
+**Errors.** The original 409 proposal placed `expected_status` and `current_status` at the top level. Phase 3A moved them to `details.expected_status` and `details.current_status` and added a human-readable `message`. This gives clients the same three keys for every error, including framework and health errors. Branch on `code`, display `message`, and read any additional values from `details`. The [shared handler](backend/config/errors.py) and [response examples](README.md#error-responses) use this format. PATCH accepts just `{"status":"RUNNING"}`. The advance route requires an expectation.
 
 **Pagination.** DRF's built-in cursor uses the first ordering field and an offset for ties. With DRF 3.18.3 and 1,100 in-memory jobs sharing a timestamp, pages 41–43 repeated IDs 100 through 76 at the default offset cutoff of 1,000. Raising the cutoff postpones that problem. Our [cursor](backend/jobs/pagination.py) stores both `created_at` and `id`, plus direction and the status filter. Django signs the token. It grants no permissions.
 
 **Tradeoffs.** We maintain a small amount of PostgreSQL-specific SQL to compare the timestamp and ID as a pair. Both values are bound parameters. A page reads up to one extra row to check for more results. Previous requests read the nearest newer jobs first and reverse those rows for display. Page size defaults to 25 and is capped at 100. Live changes can affect later pages.
 
 **Verification.** All 39 tests passed. The regression test traverses 44 pages forward and back without gaps or duplicates. Each rendered list response took one query, including filtered lists. A separate disposable HTTP run verified plain PATCH (200), missing advance expectation (400), a stale expectation (409), and deletion (204). Seeded query plans are still pending.
+
+### Phase 3B — Live summary and activity reports · 2026-12-22
+
+**Choice.** Run one [SQL statement per report](backend/jobs/queries.py). The summary groups `Job.current_status` once and derives the total from those groups. The activity statement uses named query steps (PostgreSQL common table expressions) to establish the window, count events, group failures by job, and join up to ten examples to their current job records. A higher job ID breaks ties between equally recent failures. REST returns the full name. The MCP layer will apply Decision 7.
+
+**Time and inputs.** PostgreSQL supplies `as_of` and `window_end` using [statement_timestamp()](https://www.postgresql.org/docs/17/functions-datetime.html#FUNCTIONS-DATETIME-CURRENT) inside the respective statements, even for empty reports. The window includes its start and excludes its end. Accept only whole hours from 1 to 168, defaulting to 24. The seven-day limit bounds the time range, though a busy week may still contain many events. Bind the hours, failure status, and example cap separately from the SQL text.
+
+**Error format review.** Phase 3B keeps the Phase 3A format. A live check confirmed that invalid hours return HTTP 400 with field messages in `details.hours`. Stale PATCH and advance requests both return HTTP 409 with `code` set to `status_conflict` and both statuses in `details`.
+
+**Consistency and alternatives.** Under PostgreSQL's [READ COMMITTED isolation](https://www.postgresql.org/docs/17/transaction-iso.html#XACT-READ-COMMITTED), separate reads can see different commits even inside Django's `transaction.atomic()`. A read-only REPEATABLE READ transaction would keep several ORM queries consistent but require extra round trips and careful evaluation of lazy querysets before leaving the transaction. One statement lets all parts of a report see the same snapshot without locking job rows or changing the connection's isolation level. Separate report requests can see different commits.
+
+**Cost.** We maintain some PostgreSQL-specific SQL. One statement can still scan or materialize many rows. The summary examines jobs or index entries, and the activity report counts the entire window before capping the examples. Check both plans on seeded data before changing indexes or adding a cache.
+
+**Verification.** All 49 tests passed, including one database statement per report. A separate disposable HTTP check returned 13 failure events across 12 jobs with 10 examples. In another check we paused the activity statement inside PostgreSQL and committed a recovery and deletion from a second connection. The in-progress report retained the earlier counts and statuses. The next request reflected both changes.
 
 ## Template for future decisions
 

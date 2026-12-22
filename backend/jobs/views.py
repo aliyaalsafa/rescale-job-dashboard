@@ -4,22 +4,35 @@ from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from . import services
+from . import queries, services
 from .models import Job
 from .pagination import job_page
 from .serializers import (
+    ActivityInput,
+    ActivityOutput,
     AdvanceJobInput,
     ChangeStatusInput,
     CreateJobInput,
     JobOutput,
     ListJobsInput,
+    SummaryOutput,
 )
 
 
 def reject_query_params(request):
     # An expectation sent in the URL instead of the body must never be ignored.
     if request.query_params:
-        raise ValidationError({"query": ["Only the job list accepts query parameters."]})
+        raise ValidationError({"query": ["This endpoint accepts no query parameters."]})
+
+
+def validated_query(request, serializer_class):
+    # QueryDict.dict() alone would silently keep the last of two values.
+    for key, values in request.query_params.lists():
+        if len(values) != 1:
+            raise ValidationError({key: ["Supply this parameter only once."]})
+    query = serializer_class(data=request.query_params.dict())
+    query.is_valid(raise_exception=True)
+    return query.validated_data
 
 
 def validated_body(request, serializer_class):
@@ -31,13 +44,8 @@ def validated_body(request, serializer_class):
 
 class JobList(APIView):
     def get(self, request):
-        # QueryDict.dict() would silently keep the last of two status filters.
-        for key, values in request.query_params.lists():
-            if len(values) != 1:
-                raise ValidationError({key: ["Supply this parameter only once."]})
-        query = ListJobsInput(data=request.query_params.dict())
-        query.is_valid(raise_exception=True)
-        return Response(job_page(**query.validated_data))
+        params = validated_query(request, ListJobsInput)
+        return Response(job_page(**params))
 
     def post(self, request):
         data = validated_body(request, CreateJobInput)
@@ -73,3 +81,16 @@ class AdvanceJob(APIView):
             job_id, data["new_status"], expected_status=data["expected_status"]
         )
         return Response(JobOutput(job).data)
+
+
+class JobSummary(APIView):
+    def get(self, request):
+        reject_query_params(request)
+        return Response(SummaryOutput(queries.job_summary()).data)
+
+
+class JobActivity(APIView):
+    def get(self, request):
+        params = validated_query(request, ActivityInput)
+        report = queries.job_activity(params["hours"])
+        return Response(ActivityOutput(report).data)

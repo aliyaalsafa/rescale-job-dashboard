@@ -48,3 +48,35 @@ class ListJobsInput(StrictInput):
     status = serializers.ChoiceField(choices=Status.choices, required=False)
     limit = serializers.IntegerField(min_value=1, max_value=100, default=25)
     cursor = serializers.CharField(required=False, max_length=512, trim_whitespace=False)
+
+
+class ActivityInput(StrictInput):
+    # Query parameters arrive as strings. Reject decimal forms like "24.0".
+    hours = serializers.CharField(default="24", max_length=3, trim_whitespace=False)
+
+    def validate_hours(self, value):
+        if not value.isascii() or not value.isdecimal() or not 1 <= int(value) <= 168:
+            raise serializers.ValidationError("Supply a whole number of hours from 1 to 168.")
+        return int(value)
+
+
+class SummaryOutput(serializers.Serializer):
+    as_of = serializers.DateTimeField()
+    total_jobs = serializers.IntegerField()
+    by_status = serializers.DictField(child=serializers.IntegerField())
+
+
+class RecentFailureOutput(serializers.Serializer):
+    job_id = serializers.IntegerField()
+    name = serializers.CharField()
+    last_failed_at = serializers.DateTimeField()
+    current_status = serializers.CharField()
+
+
+class ActivityOutput(serializers.Serializer):
+    window_start = serializers.DateTimeField()
+    window_end = serializers.DateTimeField()
+    events = serializers.DictField(child=serializers.IntegerField())
+    distinct_jobs_failed = serializers.IntegerField()
+    recent_failures = RecentFailureOutput(many=True)
+    recent_failures_truncated = serializers.BooleanField()
