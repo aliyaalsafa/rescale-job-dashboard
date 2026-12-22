@@ -28,6 +28,11 @@ services:
       db:
         condition: service_healthy
 
+  # One-shot checks use the same locked install as development.
+  frontend:
+    build: ./frontend
+    command: ["sh", "-c", "npm run typecheck && npm test && npm run build"]
+
   # The MCP server uses only HTTP. No published port or database credentials.
   mcp:
     build:

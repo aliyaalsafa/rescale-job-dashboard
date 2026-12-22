@@ -1,14 +1,12 @@
 # Rescale Job Dashboard and MCP Server
 
-This project will let people manage computational jobs in a dashboard and let an AI agent work with the same jobs through the Model Context Protocol (MCP).
+Browse computational jobs in the [dashboard](http://127.0.0.1:5173/) and let an AI agent work with the same jobs through the Model Context Protocol (MCP). **PostgreSQL is required**. Django and Django REST Framework serve both clients through one [REST API](#dashboard-and-rest-api).
 
-**Phase 5B** — The [job REST API](#dashboard-and-rest-api) and [five MCP tools](#tools-and-results) are running. Four tools read job data. Only [`advance_job`](#advance_job-tool-description) can change a job. Try the [health report skill](#connect-the-mcp-server-and-run-the-report) on the sample data. The dashboard is pending. See the [design decisions](DECISIONS.md) and [measurements on 120,000 jobs](#measured-reads).
-
-**PostgreSQL is required** for jobs and their status history. Django and Django REST Framework will serve the React and TypeScript dashboard and the Python MCP server through the same REST API.
+Use the dashboard to create, filter, update and delete jobs. The [five MCP tools](#tools-and-results) include four reads and a single conditional write. Try the [dashboard walkthrough](#check-the-dashboard-by-hand) or [health report skill](#connect-the-mcp-server-and-run-the-report) on the sample data. See the [design decisions](DECISIONS.md) and [measurements on 120,000 jobs](#measured-reads).
 
 ## Build, run, and test
 
-The clean-machine prerequisites are Make, Docker with a running engine, Docker Compose v2, and Bash. Docker runs Python and PostgreSQL. The first build downloads images and Python packages.
+The clean-machine prerequisites are Make, Docker with a running engine, Docker Compose v2, and Bash. Docker runs Python, Node and PostgreSQL. The first build downloads images and Python and npm dependencies.
 
 Run these commands from the repository root. The test suite runs independently and cleans up its own database.
 
@@ -17,15 +15,17 @@ make test
 make up
 ```
 
-Open [the health endpoint](http://127.0.0.1:8000/health/). Expect HTTP 200 and `{"status":"ok","database":"ok"}`. If Django cannot query PostgreSQL, it returns HTTP 503 without exposing connection details. The root URL has no page yet.
+Open the [job dashboard](http://127.0.0.1:5173/). On a fresh installation, expect **No jobs yet**. Run `make seed` and click **Refresh** to see the [sample jobs](#sample-data-and-expected-results).
+
+For a backend check, open [the health endpoint](http://127.0.0.1:8000/health/). Expect HTTP 200 and `{"status":"ok","database":"ok"}`. If Django cannot query PostgreSQL, it returns HTTP 503 without exposing connection details.
 
 **Slow first download?** Use `make test TEST_TIMEOUT_MINUTES=60` to raise the overall limit to 60 minutes. The extra time goes to image pulls, dependency installs, and Docker builds. [Startup, tests, and cleanup](#test-timeouts) keep their own shorter limits.
 
 | Task | Command | Behavior |
 | --- | --- | --- |
 | Run tests from a fresh checkout | `make test` | Run the [automated tests](#automated-tests) in containers without a seed, agent, or API key. |
-| Build the images | `make build` | Install pinned dependencies for the backend and MCP server. |
-| Start the stack | `make up` | Build, migrate, check Django health and MCP discovery, and print both URLs. |
+| Build the images | `make build` | Install pinned dependencies for the frontend, backend and MCP server. |
+| Start the stack | `make up` | Build, migrate, check Django, MCP and the Vite proxy, and print all three URLs. |
 | Load [sample data](#sample-data-and-expected-results) | `make seed` | Load only when both job tables are empty. Print expected and observed results. |
 | Preview replacement | `make reseed` | Print the project, database and deletion counts. Exit with an error and keep all data. |
 | Replace all jobs | `make reseed CONFIRM=1` | **Delete all jobs and history, including manual entries**, and reload the sample with fresh timestamps. |
@@ -41,14 +41,15 @@ Development database kept. To delete it, run make clean CONFIRM=1
 
 Run `make up` again to reconnect to the preserved database. Cleanup applies only to this development project. `make test` manages its own disposable project.
 
-### How Django and MCP start
+### How the services start
 
 1. The [development Compose file](docker-compose.yml) starts PostgreSQL and waits for an authenticated query to succeed.
 2. The one-time `migrate` service uses the backend image to run `python manage.py migrate --noinput`. This applies existing schema changes. An exit status of zero for this container means success. A failed migration blocks backend startup.
-3. Django's development server loads [settings](backend/config/settings.py) and [URL routes](backend/config/urls.py). The [health view](backend/config/health.py) executes `SELECT 1` through Django's database connection. The runner waits for that HTTP response before starting MCP.
+3. Django's development server loads [settings](backend/config/settings.py) and [URL routes](backend/config/urls.py). The [health view](backend/config/health.py) executes `SELECT 1` through Django's database connection. The runner waits for that HTTP response before starting MCP and Vite.
 4. After Django responds, the [MCP readiness check](mcp_server/src/wait_for_mcp.py) opens a real client connection. Initialization negotiates the protocol. Discovery asks which tools are available. Startup fails if the client cannot connect, the list differs from the five tools below, or a tool has a missing or incorrect `readOnlyHint`.
+5. The [frontend check](frontend/wait-for-frontend.mjs) opens the Vite page and requests `/api/jobs/?limit=1` through its proxy. An empty job list is fine. A missing API connection fails startup.
 
-Use `docker compose logs migrate backend mcp` to diagnose startup. To repeat the MCP check, run `docker compose exec -T mcp python -m src.wait_for_mcp`. After `make up`, run `docker compose exec backend python manage.py showmigrations jobs`. A check mark in `[X] 0001_initial` means Django applied the [migration](backend/jobs/migrations/0001_initial.py) that creates both job tables, their constraints, and indexes.
+Use `docker compose logs migrate backend mcp frontend` to diagnose startup. To repeat the MCP check, run `docker compose exec -T mcp python -m src.wait_for_mcp`. After `make up`, run `docker compose exec backend python manage.py showmigrations jobs`. A check mark in `[X] 0001_initial` means Django applied the [migration](backend/jobs/migrations/0001_initial.py) that creates both job tables, their constraints, and indexes.
 
 This is a local development setup. The database defaults and Django secret key are for local use only. On macOS, Docker Desktop may ask for access if the checkout is in Documents. The development stack needs to read the source directories below.
 
@@ -59,29 +60,29 @@ The defaults work without a `.env` file. If port 8000 is busy, run `make up BACK
 | Service | Default local URL | Host port variable |
 | --- | --- | --- |
 | Django health check | `http://127.0.0.1:8000/health/` | `BACKEND_PORT` |
-| Dashboard (planned) | `http://127.0.0.1:5173/` | `FRONTEND_PORT` |
+| Dashboard | [http://127.0.0.1:5173/](http://127.0.0.1:5173/) | `FRONTEND_PORT` |
 | Job API | [http://127.0.0.1:8000/api/jobs/](http://127.0.0.1:8000/api/jobs/) | `BACKEND_PORT` |
 | MCP server | `http://127.0.0.1:8001/mcp` | `MCP_PORT` |
 
-Override the backend and MCP ports for one startup.
+Override all three host ports for one startup.
 
 ```bash
-make up BACKEND_PORT=8100 MCP_PORT=8101
+make up FRONTEND_PORT=5174 BACKEND_PORT=8100 MCP_PORT=8101
 ```
 
-In this example, configure the agent with `http://127.0.0.1:8101/mcp`. For repeat starts, put the same assignments on separate lines in a local `.env` file.
+In this example, open `http://127.0.0.1:5174/` and configure the agent with `http://127.0.0.1:8101/mcp`. For repeat starts, put the same assignments on separate lines in a local `.env` file.
 
 The browser requests `/api/` on the dashboard's origin. [Vite forwards those requests](https://vite.dev/config/server-options#server-proxy) to `http://backend:8000` and preserves the path. MCP calls Django directly at that same internal address. PostgreSQL stays inside Docker at `db:5432` with no published host port.
 
 ### Development bind mounts
 
-The Django and MCP services use read-only [bind mounts](https://docs.docker.com/engine/storage/bind-mounts/) in `docker-compose.yml`. Uvicorn restarts the MCP process on edits to its Python files. The Vite mount is planned.
+Django, MCP and Vite use read-only [bind mounts](https://docs.docker.com/engine/storage/bind-mounts/) in `docker-compose.yml`. Uvicorn restarts the MCP process on edits to its Python files. Vite picks up changes to `frontend/src/`.
 
 | Service | Repository path | Container path |
 | --- | --- | --- |
 | Django | `./backend/config` | `/app/config` |
 | Django | `./backend/jobs` | `/app/jobs` |
-| Vite (planned) | `./frontend/src` | `/app/src` |
+| Vite | `./frontend/src` | `/app/src` |
 | MCP | `./mcp_server/src` | `/app/src` |
 
 Vite and MCP have separate filesystems. Mounting these subdirectories leaves the frontend's `/app/node_modules` and each Python image's `/opt/venv` visible. Rebuild with `make up` after changing dependencies or files outside the mounted directories, such as `frontend/index.html` or the Vite configuration. PostgreSQL uses a named Docker volume. The test stack uses source copied into the images and has no bind mounts.
@@ -105,7 +106,29 @@ PostgreSQL rejects blank names and unknown statuses. Direct writes such as `bulk
 
 ## Dashboard and REST API
 
-The React dashboard will use TypeScript, Vite, plain CSS, and the browser's Fetch API. It will show job names and current statuses, refresh after each successful change, and display an error when a request fails.
+The [React dashboard](frontend/src/Dashboard.tsx) displays job IDs, names, current statuses and UTC timestamps. Select a status count to filter the list. Use **Previous** and **Next** to browse 25 jobs at a time. Changing the filter starts at the newest matching jobs. **Back to newest** also recovers an empty page when the last matching job moves out of the filter.
+
+**Refresh** requests both the current page and counts. Counts reflect the summary's observation time. Pages use a separate live query and can reflect changes from a different moment. A missing count appears as a dash, while an actual zero appears as 0. A summary failure leaves the list usable. If the list fails, **Try again** keeps the current filter.
+
+- **Create** — Select **New job** and enter a name of 1–255 characters after trimming. The dashboard opens the newest page of **All jobs** and shows the new pending job's ID. Names can repeat.
+- **Change status** — Click the row's status badge, choose any other status and select **Save**. Cancel or Escape discards the draft. The dashboard sends the status you saw as `expected_status`. If it has changed, Django returns 409 and the dashboard shows the conflict and reloads. Review the latest row before deciding whether to make another change.
+- **Delete** — Click the trash icon, check the ID and name, then select **Delete job**. This permanently removes the job and its history. Cancel has initial focus. DELETE has no status precondition, so it can remove a job another user just updated.
+
+The [dialog](frontend/src/JobDialog.tsx) waits for Django and disables repeat submissions while saving. The [request handler](frontend/src/jobWrites.ts) never automatically retries a write. If a response is lost or times out after 15 seconds, check the refreshed jobs before submitting again. **Try again** repeats only the reads. A saved change and a failed refresh produce separate messages.
+
+Use Tab to reach a status badge and Enter to open it. Arrow keys change the selection. **Save** stays disabled until the selection differs from the original status. Escape returns focus to the badge. React renders names as text, including strings that resemble HTML or instructions.
+
+<details>
+<summary>Follow a status change through the frontend code</summary>
+
+1. [main.tsx](frontend/src/main.tsx) starts React. [Dashboard.tsx](frontend/src/Dashboard.tsx) tracks the selected filter, page cursor and open dialog. Clicking a badge passes the original job to the dialog.
+2. [JobDialog.tsx](frontend/src/JobDialog.tsx) keeps the selection in a draft. The `Change` type in [jobWrites.ts](frontend/src/jobWrites.ts) uses `kind` to tell TypeScript which fields are required. For a status edit, the draft needs both the original job and the chosen status.
+3. Save sends one PATCH with the ID in the URL and both statuses in the body. [Vite](frontend/vite.config.ts) forwards the request to Django. The dashboard waits for the result before it refreshes the table and counts.
+4. [useRead.ts](frontend/src/useRead.ts) cancels obsolete requests and limits each read to 15 seconds. [jobs.ts](frontend/src/jobs.ts) checks the JSON at runtime because TypeScript can only check the code ahead of time. [styles.css](frontend/src/styles.css) lays out the same rows and actions on desktop and mobile.
+
+</details>
+
+### REST endpoints
 
 After `make up`, open [the job list](http://127.0.0.1:8000/api/jobs/). Use JSON for request bodies. A job response contains `id`, `name`, `current_status`, `created_at`, and `updated_at`. The local API has no authentication.
 
@@ -298,7 +321,7 @@ Django validates changes and keeps each job's current status consistent with its
 | --- | --- | --- |
 | Create a job | `POST /api/jobs/` starts the job in PENDING | No create tool |
 | Change status | `PATCH /api/jobs/<id>/` accepts any recognized status | `POST /api/jobs/<id>/advance/` permits only `PENDING → RUNNING` and `RUNNING → COMPLETED` or `RUNNING → FAILED` |
-| Supply `expected_status` | Optional. A plain PATCH can send only `status`. | Required. A missing expectation is rejected. |
+| Supply `expected_status` | The dashboard sends it. A direct PATCH can send only `status`. | Required. A missing expectation is rejected. |
 | Reopen a `COMPLETED` or `FAILED` job | Allowed | Blocked |
 | Delete a job and its history | `DELETE /api/jobs/<id>/` | No delete tool or generic HTTP tool |
 
@@ -324,8 +347,11 @@ The [test runner](scripts/test.sh) uses [a separate Compose file](docker-compose
 
 Before any tests run, a separate client container initializes an MCP session and checks all five names and requires `readOnlyHint=false` on `advance_job` alone. The [probe](mcp_server/src/wait_for_mcp.py) allows up to 30 seconds for the MCP connection and discovery within the startup budget. A wrong tool list or annotation fails startup immediately.
 
-The runner checks Django configuration, applied migrations, and whether any model changes lack migrations. The suite includes **58 Django tests and 19 MCP tests**.
+The [frontend image](frontend/Dockerfile) uses `npm ci` and the [lockfile](frontend/package-lock.json) during the build. A disposable container runs `npm run typecheck`, `npm test` and `npm run build` after service readiness. These checks run without a browser. See the separate [manual dashboard checks](#check-the-dashboard-by-hand).
 
+The runner then checks Django configuration, applied migrations, and whether any model changes lack migrations. The suite includes **85 tests** across the frontend (8), Django (58) and MCP (19).
+
+- [Frontend tests](frontend/tests/jobWrites.test.mjs) use Node's built-in test runner and replace `fetch` with recorded requests and sample responses. They check name boundaries, POST, conditional PATCH, DELETE, field errors, conflicts, missing jobs and lost replies.
 - [Health tests](backend/config/tests.py) verify a real PostgreSQL query, a 503 response that omits database error details, and rejection of POST.
 - [Model tests](backend/jobs/tests/test_models.py) check database constraints, creation time ties, and the query count for reading current statuses.
 - [Write tests](backend/jobs/tests/test_services.py) cover initial history, duplicate names, invalid input, all status pairs under both policies, stale and repeated changes, timestamp ties, rollback, and deletion. Two independent PostgreSQL connections compete to finish one job. Only one may succeed, and the latest event must agree with the stored status.
@@ -356,7 +382,7 @@ Before the first Docker command, the runner reserves **60 seconds for cleanup** 
 | --- | --- |
 | Pull and build | 25 minutes by default. Increasing `TEST_TIMEOUT_MINUTES` gives this phase more time. |
 | Start services | 2 minutes for PostgreSQL readiness, migrations, Django health, MCP initialization and tool discovery. |
-| Run checks | 2 minutes starting after readiness. Django and MCP checks share this limit. Frontend checks will use the same budget. |
+| Run checks | 2 minutes starting after readiness. Frontend, Django and MCP checks share this limit. |
 | Clean up | Start immediately on success, failure, timeout, or interruption. Allow 60 seconds from cleanup start, even on an early exit. Finish as soon as teardown completes. |
 
 Each phase reserves its last five seconds for stopping hung processes and printing diagnostics. A two-minute startup can therefore report a timeout at 115 seconds. `TEST_TIMEOUT_MINUTES` accepts whole minutes starting at 6. Every timeout message identifies the test project, phase, elapsed time, phase limit, and active `TEST_TIMEOUT_MINUTES` value.
@@ -367,9 +393,25 @@ Each phase reserves its last five seconds for stopping hung processes and printi
 
 The test project's containers, network, or volumes may remain. Once Docker responds again, run the exact `docker compose` recovery command printed by the runner from the repository root. Check that it names the failed run's unique test project and `docker-compose.test.yml`. Use the [project label checks](#verify-the-test-runner) to confirm removal. Leave the development stack running.
 
-#### Planned additions to `make test`
+### Check the dashboard by hand
 
-- **Frontend.** Install with [`npm ci`](https://docs.npmjs.com/cli/v11/commands/npm-ci/) and the committed `frontend/package-lock.json` during the image build. Run `npm run typecheck` and `npm run build` after startup.
+1. After `make up` and `make seed`, open the dashboard and click **Refresh**. On the untouched sample expect 120,000 jobs, 25 rows and **Previous** disabled.
+2. Select **Failed**. Check that the count is 1,210 and the first two jobs are #73 and #74. Their names are untrusted text. Click **Next** and then **Previous** to return to the same 25 IDs.
+3. Go forward a page, then select **Running**. Expect the newest running jobs and **Previous** disabled. Press Tab to move between filters and Enter to activate one. Narrow the window to check that names wrap and timestamps remain readable.
+
+For the remaining checks, use a separate Compose project with its own database. Open the **Dashboard ready** URL printed by this command in two tabs. The zeroes let Docker choose free host ports. Work only with the two jobs you create here.
+
+```bash
+make up COMPOSE_PROJECT_NAME=rescale-ui-check FRONTEND_PORT=0 BACKEND_PORT=0 MCP_PORT=0
+```
+
+1. From **Failed**, use **New job** twice with the same name. Expect **All jobs**, two distinct IDs and two pending rows. A name of only spaces should leave the dialog open with a validation message.
+2. Refresh the second tab so it sees both jobs. Open the same pending job's status badge in both tabs, checking the ID. In the first, choose **Completed** and pause before saving. Save **Running** in the second tab. Save in the first tab and expect a conflict, a refreshed Running row and no automatic retry.
+3. In **Running**, change that row to **Completed**. It should disappear from the filter and the counts should update. Return to **All jobs** and reopen it as **Running**.
+4. Leave the other job's status dialog open with **Running** selected in one tab. In the second tab, check the ID in the delete dialog, cancel once, then confirm deletion. Only that ID should disappear. Saving the stale dialog should report that the job no longer exists.
+5. Stop the disposable backend with `docker compose -p rescale-ui-check stop backend` and refresh. Expect an error and dashes in place of counts. Run `docker compose -p rescale-ui-check start backend` and use **Try again** once Django is ready. The selected filter should still apply.
+
+Remove only the disposable project and its database with `make clean COMPOSE_PROJECT_NAME=rescale-ui-check CONFIRM=1`.
 
 ### Verify the test runner
 
@@ -390,16 +432,18 @@ git clone --no-local . "$work/clean"
 test ! -e "$work/clean/.env" && make -C "$work/clean" test
 ```
 
-**2. Development running at the same time.** Check the running container IDs, Django health and MCP discovery before and after running the suite in the original checkout. Expect the same IDs and successful checks both times.
+**2. Development running at the same time.** Check the running container IDs, Django health, MCP discovery and the Vite proxy before and after running the suite in the original checkout. Expect the same IDs and successful checks both times.
 
 ```bash
 docker compose ps --status running -q
 docker compose exec -T backend python -m config.wait_for_backend
 docker compose exec -T mcp python -m src.wait_for_mcp
+docker compose exec -T frontend node wait-for-frontend.mjs
 make test
 docker compose ps --status running -q
 docker compose exec -T backend python -m config.wait_for_backend
 docker compose exec -T mcp python -m src.wait_for_mcp
+docker compose exec -T frontend node wait-for-frontend.mjs
 ```
 
 **3. Cleanup after a failing test.** In the temporary clone only, insert `self.fail("intentional cleanup check")` inside a test method in `$work/clean/backend/config/tests.py`. Require a nonzero exit **and** that specific failure in the test output. A build or startup failure does not count.
@@ -441,7 +485,7 @@ Run [the documented scenarios](EVALS.md) separately with a connected agent. Thes
 
 ## Performance with millions of jobs
 
-- **Dashboard** — Use next and previous cursors to navigate one page at a time. Start from the first page when filters change.
+- **Dashboard** — Fetch at most 25 jobs per page with server-side status filtering and cursors. Load global counts separately on initial load, on refresh and after writes. Paging and filtering skip the aggregate. There is no background polling.
 - **REST API** — List jobs newest first by `created_at`, then by descending `id` for ties. Read `Job.current_status` directly. Django updates that field and appends the corresponding history entry in one transaction. Page requests avoid a global count.
 - **MCP** — For an overview of “all jobs,” `get_job_summary` groups jobs by current status in one live query and sums the counts for the total. This still scans jobs or index entries. For individual records, `list_jobs` returns one bounded page. The activity report counts the full window and caps only the examples at 10.
 
@@ -487,12 +531,14 @@ The full update reduced median throughput by about 25% compared with skipping th
 
 ## Time spent and AI usage
 
-During design review, we corrected the database requirement to make PostgreSQL mandatory. We also revisited the initial suggestion to look up the latest history entry per job. Global filtering and counts made the cost of those lookups important, so we chose to store the current status alongside the full history. The [decision log](DECISIONS.md) records the tradeoffs and planned checks.
+I used Codex to compare design options, implement the project in reviewable phases, write tests and documentation, and investigate failures. I reviewed the plans, chose the interactions and ran the app locally. The [decision log](DECISIONS.md) records the tradeoffs and verification for each phase.
+
+During design review, I corrected the initial summary to make PostgreSQL mandatory. We also revisited the suggestion to look up the latest history entry per job. Global filtering and counts made the cost of those lookups important, so we chose to store the current status alongside the full history. Later, running `make test` in my own terminal exposed a hang after migrations that an earlier run had missed. The [runner](scripts/test.sh) now gives background Docker commands empty input.
 
 Total time and accessible session transcript or recording links are pending.
 
 ## Remaining work
 
-Next, build the dashboard and add frontend checks to `make test`. Verify the complete clean checkout workflow and installed skill with a live agent. Measure full-stack cold runs before finalizing timeouts.
+Verify the complete clean checkout workflow and installed skill with a live agent. Measure full-stack cold runs before finalizing timeouts.
 
 See [DECISIONS.md](DECISIONS.md) for design choices and alternatives.

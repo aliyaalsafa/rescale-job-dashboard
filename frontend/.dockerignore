@@ -1,0 +1,11 @@
+**
+!package.json
+!package-lock.json
+!tsconfig.json
+!vite.config.ts
+!wait-for-frontend.mjs
+!index.html
+!src/
+!src/**
+!tests/
+!tests/*.test.mjs

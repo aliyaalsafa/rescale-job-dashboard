@@ -9,15 +9,17 @@ DEV = docker compose -p "$(COMPOSE_PROJECT_NAME)" -f docker-compose.yml
 .PHONY: build up seed reseed test stop clean
 
 build:
-	$(DEV) build backend mcp
+	$(DEV) build backend mcp frontend
 
 up: build
 	$(DEV) up -d backend
 	$(DEV) exec -T backend python -m config.wait_for_backend
 	@address=$$($(DEV) port backend 8000) && echo "Django ready at http://$$address/health/"
-	$(DEV) up -d --no-deps mcp
+	$(DEV) up -d --no-deps mcp frontend
 	$(DEV) exec -T mcp python -m src.wait_for_mcp
 	@address=$$($(DEV) port mcp 8001) && echo "MCP ready at http://$$address/mcp"
+	$(DEV) exec -T frontend node wait-for-frontend.mjs
+	@address=$$($(DEV) port frontend 5173) && echo "Dashboard ready at http://$$address/"
 
 # This target never passes a replacement flag, even with CONFIRM=1.
 seed:

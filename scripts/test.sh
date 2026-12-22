@@ -32,7 +32,7 @@ build_images() {
     docker compose version &&
         docker info --format 'Docker Engine {{.ServerVersion}}' &&
         "${compose[@]}" pull db &&
-        "${compose[@]}" build backend mcp tests
+        "${compose[@]}" build backend mcp tests frontend
 }
 
 start_services() {
@@ -49,7 +49,8 @@ start_services() {
 }
 
 run_tests() {
-    "${compose[@]}" exec -T backend python manage.py check &&
+    "${compose[@]}" run --rm -T --no-deps frontend &&
+        "${compose[@]}" exec -T backend python manage.py check &&
         "${compose[@]}" exec -T backend python manage.py migrate --check &&
         "${compose[@]}" exec -T backend python manage.py makemigrations --check --dry-run &&
         "${compose[@]}" exec -T backend python manage.py test --noinput --verbosity 2 &&

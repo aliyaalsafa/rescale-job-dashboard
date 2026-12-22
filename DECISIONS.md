@@ -39,15 +39,15 @@ I checked the backend requirements against the brief and asked for the summary a
 
 ### Decision 2 — React with TypeScript, Vite, and plain CSS · 2026-12-21
 
-**Choice.** React components will render the table, forms, and feedback. React's built-in hooks will track the visible jobs and pending actions. The browser's Fetch API will use relative `/api/` URLs through the Vite proxy in Decision 10. Vite will run the development server and build the frontend. Plain CSS will handle layout, focus states, and visual styling.
+**Choice.** React components render the table, status filters, pagination, dialogs and feedback. React's built-in hooks track the current filter, cursor, draft and requests. The browser's Fetch API uses relative `/api/` URLs through the Vite proxy in Decision 10. Vite runs the development server and builds the frontend. Plain CSS handles layout, focus states and styling.
 
 **Why TypeScript.** A job appears in several places. One shared description of its fields and allowed statuses lets the type checker flag mistakes such as reading `status` instead of `current_status` or sending `COMPLETE` instead of `COMPLETED`. JavaScript would require less setup, but would lose these checks. Incoming API data still needs validation at runtime.
 
 **Alternatives considered.** Vanilla JavaScript would require manual coordination of table updates, errors, and loading states. Vue could handle the same design, with no clear advantage for these interactions. Django templates with HTMX would add HTML responses alongside the required JSON API. A separate state library or component kit adds concepts we can avoid for one dashboard.
 
-**Review approach.** Frontend development is outside my specialty, so I'll review the code as we build. I've asked for an explanation of each component's role and each new TypeScript feature when it first appears, including what mistake it helps catch. The dashboard should still feel polished and work well with a keyboard.
+**Review approach.** Frontend development is outside my specialty, so I asked for an explanation of each component and each new TypeScript feature as we built the dashboard. The [frontend walkthrough](README.md#dashboard-and-rest-api) traces a status change from a badge click to the refreshed table.
 
-**Planned verification.** Run the TypeScript checker separately from the Vite build. Exercise creation, status changes, deletion, and API failures, including how the UI recovers after a failed request.
+**Verification.** The automated suite checks types, write requests and the Vite production build. The [browser checklist](README.md#check-the-dashboard-by-hand) covers navigation, recovery, creation, status changes, conflicts and deletion.
 
 ### MCP summary — Start with live aggregation · 2026-12-21
 
@@ -59,7 +59,7 @@ I checked the backend requirements against the brief and asked for the summary a
 
 ### Decision 3 — The MCP server calls Django's REST API · 2026-12-21
 
-**Choice.** The MCP server calls Django over HTTP. The dashboard will use the same API. Django owns validation, status rules, and transactions. The MCP server decides which operations an agent can request through its tools and limits their inputs and outputs. It needs no PostgreSQL credentials. Decision 6 covers the Streamable HTTP connection between the agent and the MCP server.
+**Choice.** The MCP server and dashboard both call Django over HTTP. Django owns validation, status rules, and transactions. The MCP server decides which operations an agent can request through its tools and limits their inputs and outputs. It needs no PostgreSQL credentials. Decision 6 covers the Streamable HTTP connection between the agent and the MCP server.
 
 **Write safety.** The [dashboard API](README.md#dashboard-and-rest-api) supports creating jobs in PENDING, changing status through PATCH, and deleting a job with its entire history. MCP exposes no create, delete, unrestricted PATCH, or generic HTTP tool. Its only write, `advance_job`, uses the advance route in Decision 5. Direct REST access is a separate permissions question.
 
@@ -192,7 +192,7 @@ Compute the activity bounds once per call. Use the same inclusive start and excl
 
 ### Decision 9 — A self-contained `make test` run · 2026-12-21
 
-**Status.** Phase 1 added the isolated runner, Django health tests, and four developer verification scenarios. Phase 2 added tests for job models and transactional writes. Phase 3A covers individual job operations and pagination over HTTP. Phase 3B covers report counts and snapshot consistency. Phase 4A added seed checks. Phase 5A added MCP initialization, discovery, unit tests and live read tests. Phase 5B added MCP write routing, conflict and history checks. Frontend checks remain planned. The [current timeout budgets](README.md#test-timeouts) are provisional until we measure the full stack.
+**Status.** Phase 1 added the isolated runner, Django health tests, and four developer verification scenarios. Phase 2 added tests for job models and transactional writes. Phase 3A covers individual job operations and pagination over HTTP. Phase 3B covers report counts and snapshot consistency. Phase 4A added seed checks. Phase 5A added MCP initialization, discovery, unit tests and live read tests. Phase 5B added MCP write routing, conflict and history checks. Phase 6A added the frontend type check and production build. Phase 6B added browser request tests using Node. The [current timeout budgets](README.md#test-timeouts) are provisional until we measure a full cold run.
 
 **Entry point.** A fresh checkout needs only Make, Bash, Docker with a running daemon, and Compose v2. Use a phony Make target and a Bash 3.2-compatible runner. Quote paths and use LF line endings. Run Python, Node, and all probes in containers. No local `.env`, seed, previously built images, agent, or API key is required. A cold run needs access to the image and package registries.
 
@@ -200,9 +200,9 @@ Compute the activity bounds once per call. Use the same inclusive start and excl
 
 **Run order**
 
-1. **Pull and build.** Start the overall timer and register cleanup before any Docker call. Check the daemon and Compose. Pull all required images and build from the development Dockerfiles with pinned dependencies. Include the test runner. When the frontend is added, install its dependencies with `npm ci` using the committed `frontend/package-lock.json`. Finish downloads before starting services.
+1. **Pull and build.** Start the overall timer and register cleanup before any Docker call. Check the daemon and Compose. Pull all required images and build from the development Dockerfiles with pinned dependencies. Include the test runner. Install frontend dependencies with `npm ci` using the committed `frontend/package-lock.json`. Finish downloads before starting services.
 2. **Start services.** Verify an authenticated connection to the isolated PostgreSQL database. Migrate `rescale_test` once with `--noinput`. Start Django and check a database-backed REST read. Then start MCP, initialize a real MCP client, and discover the tools over Streamable HTTP. Use Compose service names, bounded probes, and test-specific host checks.
-3. **Run checks.** Start one test timer immediately after readiness. The frontend phase will add the TypeScript checker and Vite production build to this step. Run Django tests in the backend container using Django's own temporary database on the isolated server. Run the MCP routing and sanitizer unit tests, then the live integration suite with `docker compose … run --rm -T --no-deps tests`. Each command shares the same deadline.
+3. **Run checks.** Start one test timer immediately after readiness. Run the frontend type check, Node tests and Vite production build in a one-off container. Run Django tests in the backend container using Django's own temporary database on the isolated server. Run the MCP routing and sanitizer unit tests, then the live integration suite with `docker compose … run --rm -T --no-deps tests`. Each command shares the same deadline.
 4. **Clean up.** Start on success, failure, interruption, or timeout. Remove only this project's containers, network, and volumes.
 
 **Live test data.** Create small, committed fixtures through REST and remove them through REST between cases. Transactions in Django's own tests would be invisible to a separate HTTP process. The integration tests have one database helper, [`read_job_history(job_id)`](tests/integration/support.py), which reads that job's ordered history with a parameterized SELECT in a read-only transaction. Read the current job through REST. The MCP service gets no database credentials.
@@ -229,7 +229,7 @@ Compute the activity bounds once per call. Use the same inclusive start and excl
 
 ### Decision 10 — Service directories and the development stack · 2026-12-21
 
-**Status.** Phase 1 implements the backend image, development and test Compose files, and `make build`, `up`, `test`, `stop`, and `clean`. Phase 4A adds `make seed` and `make reseed`. Phase 5A adds the MCP service to both stacks and a separate client container to the test stack. The frontend remains planned.
+**Status.** Phase 1 implements the backend image, development and test Compose files, and `make build`, `up`, `test`, `stop`, and `clean`. Phase 4A adds `make seed` and `make reseed`. Phase 5A adds the MCP service to both stacks and a separate client container to the test stack. Phase 6A adds a Vite development service and a disposable frontend check in the test stack.
 
 **Repository.** Keep `backend/`, `frontend/`, and `mcp_server/` separate. Each owns its Dockerfile, dependency files, and service tests. Keep the live client tests in `tests/integration/`, the runner and optional verification script in `scripts/`, and both Compose files and the Makefile at the root. Use the official PostgreSQL image. A shared Python image would save a Dockerfile but install Django and its database dependencies in the MCP service. MCP needs only the REST connection to Django.
 
@@ -241,7 +241,7 @@ Compute the activity bounds once per call. Use the same inclusive start and excl
 
 **Cleanup.** `make stop` stops the development containers. `make clean` removes the development containers and networks while retaining the named PostgreSQL volume. On success, print exactly the [one-line reminder](README.md#build-run-and-test) that the database was kept and how to remove it. Deleting the volume by default risks losing manual entries and the sample dataset. Only `make clean CONFIRM=1` may remove it, after printing the target development project and volume. Never prune globally or touch a test project. Decision 9 still removes each test project's disposable data automatically.
 
-**Planned verification.** Check the resolved development mounts against the README and confirm all three services load their installed dependencies. Start with custom host ports, verify the dashboard can fetch jobs through the proxy, and connect an MCP client at the printed URL. In a disposable development project, create a job, clean, check the reminder, restart, and confirm the job and its history survived. Verify confirmed removal separately in that disposable project.
+**Verification.** Phase 5A checked MCP on an alternate port. Phase 6A started all services on custom host ports, retrieved jobs through the proxy and checked that 26 disposable jobs survived `make clean` and restart. Confirmed cleanup then removed the temporary volume.
 
 ### Phase 1 — Docker and Django foundation · 2026-12-21
 
@@ -348,6 +348,30 @@ Compute the activity bounds once per call. Use the same inclusive start and excl
 **Failure handling.** A stale expectation is an error even if the target now matches. Report HTTP 409 and stop. A lost or inconsistent response can follow a committed write. Report the outcome as unknown and direct the agent to check once with `get_job`. The client never retries, follows redirects or falls back to PATCH. Keep approval in the host and tool instructions as described in Decision 7.
 
 **Verification.** All 77 tests passed, including 19 MCP tests. The [unit tests](mcp_server/tests/test_tools.py) record the outgoing method and path and check the POST body. The [integration tests](tests/integration/test_advance.py) check REST state and ordered history in the disposable database. Only the separate test client gets the driver and test credentials for these checks. In a temporary copy, marking the write as read-only failed startup before any tests ran and cleanup removed the isolated resources. [Host approvals and agent behavior](EVALS.md) still require a connected agent.
+
+### Phase 6A — Browse and filter jobs · 2026-12-22
+
+**Interface.** Make the five counts clickable filters for all jobs and the four current statuses. A dropdown would save the summary request, but users would need a separate step to see how many jobs are in each state. The [dashboard](frontend/src/Dashboard.tsx) shows IDs alongside names to distinguish duplicates. It uses text and icons for status, keeps timestamps in UTC and stacks row fields on phones. Creation, editing and deletion are a separate review in Phase 6B.
+
+**Reads.** Load the first 25 jobs and the summary independently. The [request hook](frontend/src/useRead.ts) cancels superseded fetches. Filtering resets the cursor. Paging only requests rows. Refresh requests both resources and keeps the current filter and position. Polling would repeat a full summary scan even when nobody needs a new count. Display the summary's observation time because the two queries can see different data. A failed count appears as a dash. A failed page offers a retry.
+
+**TypeScript.** The [job types](frontend/src/jobs.ts) derive the allowed status values from the same list as the controls. A type guard is a function that checks a value from the API and tells TypeScript which fields are safe to use. These checks keep malformed responses from becoming apparently valid counts or rows. The API remains the authority for sorting and cursor positions.
+
+**Build and review.** The [frontend image](frontend/Dockerfile) installs dependencies with `npm ci` from a lockfile generated in a clean Linux container. Inter and the Lucide icons ship with the app. The test stack runs TypeScript and the production build separately. The first build caught a missing font stylesheet that the type checker accepted. Using the package's main stylesheet fixed it. Development startup checks that Vite serves the page and can fetch a small job list through the proxy.
+
+**Verification.** Both frontend checks and all 77 Django and MCP tests passed. In a disposable copy, assigning `COMPLETE` to a `Status` caused TypeScript to suggest `COMPLETED`, stopped `make test` and triggered cleanup. Browser checks covered the 120,000-job sample, keyboard activation, responsive layout, filtering, paging and refresh. A disposable stack covered empty results, long names, HTML-like names, a last page emptied by another writer and recovery after Django became unreachable. The [manual checks](README.md#check-the-dashboard-by-hand) remain separate from `make test`.
+
+### Phase 6B — Create, edit and delete jobs · 2026-12-22
+
+**Interaction.** Click a status badge, choose one of four statuses, then Save. An immediate change would save a click but could append history by accident. Keeping an editor in every row would crowd the table on phones. A single native [dialog](frontend/src/JobDialog.tsx) keeps the draft separate from the displayed row and supports keyboard navigation and Escape. Save stays disabled until the selection changes. Creation uses the same dialog. Deletion shows the ID, name and history warning, with Cancel focused first.
+
+**TypeScript.** The [`Change` type](frontend/src/jobWrites.ts) describes three possible requests. Its `kind` field tells TypeScript which fields are available. Creation takes a name, deletion takes a job and a status edit takes both the original job and the selected status. This keeps duplicate names out of the decision about which row to update.
+
+**Consistency.** Wait for Django before reporting success. PATCH includes the original status as `expected_status`. A 409 reports the conflict and a 404 reports the missing job. DELETE still has no status check. After a save, conflict or uncertain outcome, reload the page and counts. This costs two reads, including the summary scan, and handles rows leaving a filter without guessing which row should replace them. Creation returns to the newest unfiltered page. A lost response can hide a committed write, so retry only the reads and keep the write outcome visible.
+
+**Verification.** All 85 tests passed, including [eight Node tests](frontend/tests/jobWrites.test.mjs) for validation and request behavior. Separate browser checks used a disposable database. A stale edit returned 409 and added no history. Deleting one of two jobs with the same name removed only its history. Saving its open editor returned 404. After an outage during creation, retrying the reads restored the original two jobs. Narrow screens, long names and keyboard cancellation were also checked.
+
+**Phase 6 review.** I chose a table with clickable status counts, a manual refresh button and a status dialog with an explicit Save action. I ran the dashboard locally and approved Phases 6A and 6B together. The pre-commit run passed the TypeScript check, production build and all 85 tests. Docker already had images available, so this run leaves the cold-start budget provisional.
 
 ## Template for future decisions
 

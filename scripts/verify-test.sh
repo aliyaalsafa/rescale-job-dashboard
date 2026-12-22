@@ -33,11 +33,12 @@ git clone --quiet --no-local . "$work/clean"
 [[ ! -e "$work/clean/.env" ]]
 check_run "$work/clean"
 
-# 2. Check the running development containers, Django health and MCP discovery.
+# 2. Compare dev containers, Django health, MCP discovery and the Vite proxy.
 dev_state() {
     docker compose ps --status running -q | sort
     docker compose exec -T backend python -m config.wait_for_backend
     docker compose exec -T mcp python -m src.wait_for_mcp
+    docker compose exec -T frontend node wait-for-frontend.mjs
 }
 dev_state >"$work/before"
 check_run .

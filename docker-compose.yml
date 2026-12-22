@@ -51,6 +51,15 @@ services:
       migrate:
         condition: service_completed_successfully
 
+  frontend:
+    build: ./frontend
+    ports:
+      - "127.0.0.1:${FRONTEND_PORT:-5173}:5173"
+    volumes:
+      - ./frontend/src:/app/src:ro
+    depends_on:
+      - backend
+
   # MCP talks to Django over HTTP. It never receives Django or DB credentials.
   mcp:
     image: ${COMPOSE_PROJECT_NAME}-mcp
