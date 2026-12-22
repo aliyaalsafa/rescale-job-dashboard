@@ -6,7 +6,14 @@ from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 
 
-EXPECTED_TOOLS = {"list_jobs", "get_job", "get_job_summary", "get_job_activity"}
+# Check the public contract independently of the server's tool definitions.
+EXPECTED_READ_ONLY = {
+    "list_jobs": True,
+    "get_job": True,
+    "get_job_summary": True,
+    "get_job_activity": True,
+    "advance_job": False,
+}
 
 
 async def discover():
@@ -34,10 +41,12 @@ async def wait_for_mcp():
         raise SystemExit(f"MCP initialization timed out. Last error: {last_error}") from None
 
     names = {tool.name for tool in tools}
-    if names != EXPECTED_TOOLS or len(tools) != len(EXPECTED_TOOLS):
+    if names != set(EXPECTED_READ_ONLY) or len(tools) != len(EXPECTED_READ_ONLY):
         raise SystemExit(f"Unexpected MCP tools: {sorted(names)}")
-    if any(not tool.annotations or tool.annotations.readOnlyHint is not True for tool in tools):
-        raise SystemExit("Expected every MCP tool to be marked read-only.")
+    for tool in tools:
+        expected = EXPECTED_READ_ONLY[tool.name]
+        if not tool.annotations or tool.annotations.readOnlyHint is not expected:
+            raise SystemExit(f"Expected {tool.name} to have readOnlyHint={expected}.")
     print("MCP initialized. Discovered " + ", ".join(sorted(names)))
 
 

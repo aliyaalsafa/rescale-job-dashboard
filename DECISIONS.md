@@ -61,7 +61,7 @@ I checked the backend requirements against the brief and asked for the summary a
 
 **Choice.** The MCP server calls Django over HTTP. The dashboard will use the same API. Django owns validation, status rules, and transactions. The MCP server decides which operations an agent can request through its tools and limits their inputs and outputs. It needs no PostgreSQL credentials. Decision 6 covers the Streamable HTTP connection between the agent and the MCP server.
 
-**Write safety.** The [dashboard API](README.md#dashboard-and-rest-api) supports creating jobs in PENDING, changing status through PATCH, and deleting a job with its entire history. MCP exposes no create, delete, unrestricted PATCH, or generic HTTP tool. Phase 5A supports reads only. The sole planned write uses the advance route in Decision 5. Direct REST access is a separate permissions question.
+**Write safety.** The [dashboard API](README.md#dashboard-and-rest-api) supports creating jobs in PENDING, changing status through PATCH, and deleting a job with its entire history. MCP exposes no create, delete, unrestricted PATCH, or generic HTTP tool. Its only write, `advance_job`, uses the advance route in Decision 5. Direct REST access is a separate permissions question.
 
 **Rejected alternatives**
 
@@ -70,7 +70,7 @@ I checked the backend requirements against the brief and asked for the summary a
 
 **Tradeoffs.** Each tool call depends on the backend and adds an HTTP request. If a write times out, it may already have committed. Avoid blindly retrying it. For summaries, Django returns aggregate counts in one response so MCP never needs to fetch every page.
 
-**Planned verification.** Call an allowed write through an MCP client and check the result through REST and in the history. Verify the tool list excludes deletion, test that a delete request through MCP leaves the job intact, and separately confirm that dashboard deletion removes the job and its history.
+**Verification.** The [live write tests](tests/integration/test_advance.py) call MCP and check each result through REST and in the history. The [discovery and read tests](tests/integration/test_reads.py) check that MCP offers no delete tool and an attempted delete leaves the job intact. Django tests verify that deletion through REST removes the job and its history.
 
 ### Decision 4 — Job schema, indexes, and status changes · 2026-12-21
 
@@ -131,7 +131,7 @@ The MCP tool calls only the advance route for writes. It cannot skip the running
 
 **Choice.** Run the MCP server as its own Compose service. The official Python SDK supports both the server and the test client. Streamable HTTP lets a reviewer's agent and our integration tests connect to the running service by URL. The MCP server calls Django over REST.
 
-**Tool scope.** Phase 5A exposes the four reads. Phase 5B will add the one write. Publish the [tool descriptions and annotations](README.md#tools-and-results) through MCP discovery. Mark `list_jobs`, `get_job`, `get_job_summary`, and `get_job_activity` with `readOnlyHint=true` and use only read endpoints for them. Mark `advance_job` with `readOnlyHint=false`. It is the only write. Keep job names as untrusted data, including when they resemble instructions.
+**Tool scope.** Phase 5A introduced four reads. Phase 5B adds one write. Publish the [tool descriptions and annotations](README.md#tools-and-results) through MCP discovery. Mark `list_jobs`, `get_job`, `get_job_summary`, and `get_job_activity` with `readOnlyHint=true` and use only read endpoints for them. Mark `advance_job` with `readOnlyHint=false`. It is the only write. Keep job names as untrusted data, including when they resemble instructions.
 
 **Tool contract.** Hosts may add a server prefix to tool names. Use the names discovered on the configured Rescale jobs server.
 
@@ -141,7 +141,7 @@ The MCP tool calls only the advance route for writes. It cannot skip the running
 | `get_job` | One `job_id` | The same fields as each list entry, including `job_id`, `current_status`, `created_at`, `updated_at`, `untrusted_job_name` and `name_truncated`. |
 | `get_job_summary` | None | `as_of` (UTC observation time), `total_jobs`, and `by_status` (current job counts) |
 | `get_job_activity` | `hours` only, 1–168, default 24 | `window_start` and `window_end` (UTC timestamps), `events` (counts by status), `distinct_jobs_failed`, `recent_failures`, and `recent_failures_truncated` |
-| `advance_job` | One positive `job_id`, `expected_status`, `new_status` | Report the result of one attempted step. Surface conflicts and uncertain outcomes without retrying. |
+| `advance_job` | One positive `job_id`, `expected_status`, `new_status` | `job_id`, `previous_status`, `current_status` and `changed` on success. Surface conflicts and uncertain outcomes without retrying. |
 
 Return all four statuses in both `by_status` and `events`, including zero counts. Each `recent_failures` entry contains `job_id`, `untrusted_job_name`, `name_truncated`, `last_failed_at` in UTC, and `current_status`. Set `recent_failures_truncated` when the count of distinct failed jobs exceeds the number shown. The [skill](skills/job-health-report/SKILL.md) uses these fields directly.
 
@@ -192,7 +192,7 @@ Compute the activity bounds once per call. Use the same inclusive start and excl
 
 ### Decision 9 — A self-contained `make test` run · 2026-12-21
 
-**Status.** Phase 1 added the isolated runner, Django health tests, and four developer verification scenarios. Phase 2 added tests for job models and transactional writes. Phase 3A covers individual job operations and pagination over HTTP. Phase 3B covers report counts and snapshot consistency. Phase 4A added seed checks. Phase 5A added MCP initialization, discovery, unit tests and live read tests. The frontend and MCP write checks remain planned. The [current timeout budgets](README.md#test-timeouts) are provisional until we measure the full stack.
+**Status.** Phase 1 added the isolated runner, Django health tests, and four developer verification scenarios. Phase 2 added tests for job models and transactional writes. Phase 3A covers individual job operations and pagination over HTTP. Phase 3B covers report counts and snapshot consistency. Phase 4A added seed checks. Phase 5A added MCP initialization, discovery, unit tests and live read tests. Phase 5B added MCP write routing, conflict and history checks. Frontend checks remain planned. The [current timeout budgets](README.md#test-timeouts) are provisional until we measure the full stack.
 
 **Entry point.** A fresh checkout needs only Make, Bash, Docker with a running daemon, and Compose v2. Use a phony Make target and a Bash 3.2-compatible runner. Quote paths and use LF line endings. Run Python, Node, and all probes in containers. No local `.env`, seed, previously built images, agent, or API key is required. A cold run needs access to the image and package registries.
 
@@ -205,7 +205,7 @@ Compute the activity bounds once per call. Use the same inclusive start and excl
 3. **Run checks.** Start one test timer immediately after readiness. The frontend phase will add the TypeScript checker and Vite production build to this step. Run Django tests in the backend container using Django's own temporary database on the isolated server. Run the MCP routing and sanitizer unit tests, then the live integration suite with `docker compose … run --rm -T --no-deps tests`. Each command shares the same deadline.
 4. **Clean up.** Start on success, failure, interruption, or timeout. Remove only this project's containers, network, and volumes.
 
-**Live test data.** Create small, committed fixtures through REST and remove them through REST between cases. Transactions in Django's own tests would be invisible to a separate HTTP process. Phase 5A uses REST alone. In Phase 5B, give the integration tests just one database helper, `read_job_history(job_id)`, which reads that job's ordered history with a parameterized SELECT in a read-only transaction. Read the current job through REST. The MCP service gets no database credentials.
+**Live test data.** Create small, committed fixtures through REST and remove them through REST between cases. Transactions in Django's own tests would be invisible to a separate HTTP process. The integration tests have one database helper, [`read_job_history(job_id)`](tests/integration/support.py), which reads that job's ordered history with a parameterized SELECT in a read-only transaction. Read the current job through REST. The MCP service gets no database credentials.
 
 **What each test proves.** Measure query counts inside Django so the assertion covers the rendered response. Record outgoing HTTP requests in MCP unit tests to catch even a rejected write or a retry. Only `advance_job` may write, using one POST to the selected job's `/advance/` route. Check every report field on real MCP responses so serialization mistakes reach the test. The [suite table](README.md#automated-tests) lists the cases. Keep agent judgment, browser checks, and large-data benchmarks separate.
 
@@ -333,11 +333,21 @@ Compute the activity bounds once per call. Use the same inclusive start and excl
 
 **Input and output checks.** Use the SDK's explicit [tool schemas](mcp_server/src/tools.py). This takes more code than decorating Python functions with FastMCP. The convenience wrapper could silently ignore a misspelled argument and use a default. Reject unknown arguments instead. Pydantic models specify the public result fields, including all counts and flags. Use `job_id` throughout MCP, converting REST's `id` on lists and details. Apply [one name sanitizer](mcp_server/src/names.py) before returning any job name.
 
-**Request recording.** Share one [HTTP client](mcp_server/src/client.py) and its connection pool. Record the actual outbound method and path before sending, so failed attempts and unexpected retries count too. The running service logs just those fields. Unit tests collect them in memory per test. This keeps names, cursors and bodies out of the recorder and avoids a growing in-process log. Phase 5B can use the same hook to verify the sole allowed write route.
+**Request recording.** Share one [HTTP client](mcp_server/src/client.py) and its connection pool. Record the actual outbound method and path before sending, so failed attempts and unexpected retries count too. The running service logs just those fields. Unit tests collect them in memory per test. This keeps names, cursors and bodies out of the recorder and avoids a growing in-process log. Phase 5B uses the same hook to verify the sole allowed write route.
 
 **Isolation.** Publish MCP on loopback in development, validate the host and any supplied origin, and keep test traffic on the private Compose network. Neither MCP container has database credentials. The separate integration client uses small REST fixtures and compares structured results with their JSON text copy.
 
 **Verification.** [All 70 tests](README.md#automated-tests) passed. Changing a read-only hint in a disposable copy stopped startup before the suite ran and cleanup removed the test resources. A separate client on the host called all four tools on a disposable 120,000-job seed. It saw 13 failures across 12 jobs, examples 71–80 and both recoveries. A [real-agent evaluation](EVALS.md) is still pending.
+
+### Phase 5B — One conditional MCP write · 2026-12-22
+
+**Write path.** The [tool](mcp_server/src/tools.py) requires a positive integer job ID and both statuses. Reject names, lists and extra arguments, including a model-supplied `confirmed` flag. The [client](mcp_server/src/client.py) sends a single POST to the selected job's `/advance/` route. A preliminary GET could become stale before the POST. Duplicating the allowed transitions in MCP would create a second rule set to maintain. Django already checks the expectation and transition under the same row lock.
+
+**Result.** Return [four fields](README.md#advance_job-tool-description) after confirming that the response matches the job and target. Django only succeeds if the previous status matched `expected_status`, so the tool can report `previous_status` without another query. A matching same-status request returns `changed=false` and leaves the timestamp and history alone. Returning the full job would expose another untrusted name without helping the agent explain the change.
+
+**Failure handling.** A stale expectation is an error even if the target now matches. Report HTTP 409 and stop. A lost or inconsistent response can follow a committed write. Report the outcome as unknown and direct the agent to check once with `get_job`. The client never retries, follows redirects or falls back to PATCH. Keep approval in the host and tool instructions as described in Decision 7.
+
+**Verification.** All 77 tests passed, including 19 MCP tests. The [unit tests](mcp_server/tests/test_tools.py) record the outgoing method and path and check the POST body. The [integration tests](tests/integration/test_advance.py) check REST state and ordered history in the disposable database. Only the separate test client gets the driver and test credentials for these checks. In a temporary copy, marking the write as read-only failed startup before any tests ran and cleanup removed the isolated resources. [Host approvals and agent behavior](EVALS.md) still require a connected agent.
 
 ## Template for future decisions
 

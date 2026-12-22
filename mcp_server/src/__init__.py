@@ -1,1 +1,1 @@
-"""Read-only MCP tools for the job dashboard."""
+"""MCP tools for the job dashboard."""

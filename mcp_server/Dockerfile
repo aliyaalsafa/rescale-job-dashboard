@@ -12,15 +12,17 @@ RUN python -m venv "$VIRTUAL_ENV" \
     && python -m pip install --no-cache-dir --only-binary=:all: -r requirements.txt \
     && python -m pip check
 
-COPY mcp_server/src/ src/
-
-# Only the disposable test client gets the code that creates REST fixtures.
+# Only the disposable client needs PostgreSQL to check history after a call.
 FROM dependencies AS tests
+RUN python -m pip install --no-cache-dir --only-binary=:all: "psycopg[binary]==3.3.10" \
+    && python -m pip check
+COPY mcp_server/src/ src/
 COPY mcp_server/tests/ unit/
 COPY tests/integration/ integration/
 USER nobody
-CMD ["python", "-m", "unittest", "-v", "unit.test_tools", "integration.test_reads"]
+CMD ["python", "-m", "unittest", "-v", "unit.test_tools", "integration.test_reads", "integration.test_advance"]
 
 FROM dependencies AS server
+COPY mcp_server/src/ src/
 USER nobody
 CMD ["uvicorn", "src.server:app", "--host", "0.0.0.0", "--port", "8001"]

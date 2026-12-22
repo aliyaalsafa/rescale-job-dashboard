@@ -28,7 +28,7 @@ services:
       db:
         condition: service_healthy
 
-  # The client uses the private Compose network. No host ports or credentials.
+  # The MCP server uses only HTTP. No published port or database credentials.
   mcp:
     build:
       context: .
@@ -41,6 +41,8 @@ services:
       context: .
       dockerfile: mcp_server/Dockerfile
       target: tests
+    # Only the isolated client needs to verify a job's history directly.
+    environment: *database
 
 volumes:
   pgdata:

@@ -1,4 +1,4 @@
-"""Serve the four read tools on a single Streamable HTTP endpoint."""
+"""Serve four read tools and one conditional write on a single Streamable HTTP endpoint."""
 
 import os
 from contextlib import asynccontextmanager
@@ -10,7 +10,7 @@ from starlette.applications import Starlette
 from starlette.routing import Route
 
 from .client import jobs_client
-from .tools import READ_TOOLS, read
+from .tools import TOOLS, run_tool
 
 
 server = Server("rescale_jobs")
@@ -19,13 +19,13 @@ client = jobs_client()
 
 @server.list_tools()
 async def list_tools():
-    return READ_TOOLS
+    return TOOLS
 
 
 @server.call_tool()
 async def call_tool(name, arguments):
     # The SDK publishes this dictionary as structuredContent and JSON text.
-    return await read(client, name, arguments)
+    return await run_tool(client, name, arguments)
 
 
 # The server listens inside Docker. Only the loopback port is published,
