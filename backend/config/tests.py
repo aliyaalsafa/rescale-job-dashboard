@@ -20,7 +20,10 @@ class HealthTests(TestCase):
         with patch("config.health.connection.cursor", side_effect=failure):
             response = self.client.get("/health/")
         self.assertEqual(response.status_code, 503)
-        self.assertEqual(response.json(), {"status": "error", "database": "unavailable"})
+        self.assertEqual(
+            response.json(),
+            {"code": "database_unavailable", "message": "Database unavailable.", "details": {}},
+        )
 
     def test_post_is_not_allowed(self):
         self.assertEqual(self.client.post("/health/").status_code, 405)

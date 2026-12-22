@@ -125,7 +125,7 @@ The MCP tool calls only the advance route for writes. It cannot skip the running
 
 **Alternatives.** Requiring an expectation on every PATCH would complicate manual review. Making it optional for MCP would let an agent act on stale data without a check. A caller-supplied role could select the wrong policy. Separate service credentials could enforce access across endpoints, but would require a broader authentication design. The dedicated route limits what the MCP tool can request. It does not restrict anyone who can independently call the regular API.
 
-**Planned verification.** Page through jobs with equal creation times and check for omissions and duplicates on a fixed dataset. Test PATCH with and without an expectation, a missing expectation on advance, competing writes, and every allowed and rejected transition. Verify that failed requests leave both tables unchanged.
+**Verification.** The Phase 2 service tests cover every status pair and competing writes. Phase 3A tests both routes over HTTP, including PATCH with and without an expectation, a missing expectation on advance, unchanged state after failed writes, and paging through equal creation times.
 
 ### Decision 6 — Official Python MCP SDK, Streamable HTTP, and five tools · 2026-12-21
 
@@ -192,7 +192,7 @@ Compute the activity bounds once per call. Use the same inclusive start and excl
 
 ### Decision 9 — A self-contained `make test` run · 2026-12-21
 
-**Status.** Phase 1 added the isolated runner, Django health tests, and four developer verification scenarios. Phase 2 added tests for job models and transactional writes. The job API, frontend, and MCP checks below remain planned. The [current timeout budgets](README.md#test-timeouts) are provisional until we measure the full stack.
+**Status.** Phase 1 added the isolated runner, Django health tests, and four developer verification scenarios. Phase 2 added tests for job models and transactional writes. Phase 3A covers individual job operations and pagination over HTTP. Reports, frontend, and MCP checks remain planned. The [current timeout budgets](README.md#test-timeouts) are provisional until we measure the full stack.
 
 **Entry point.** A fresh checkout needs only Make, Bash, Docker with a running daemon, and Compose v2. Use a phony Make target and a Bash 3.2-compatible runner. Quote paths and use LF line endings. Run Python, Node, and all probes in containers. No local `.env`, seed, previously built images, agent, or API key is required. A cold run needs access to the image and package registries.
 
@@ -264,6 +264,20 @@ Compute the activity bounds once per call. Use the same inclusive start and excl
 **Verification.** All 20 Django tests passed on PostgreSQL. In a disposable database the initial migration applied, reversed, and reapplied. Ten repeats of the competing write test each produced one new event and one conflict. PostgreSQL showed the four planned indexes and Django's default `job_id` index. Reading current statuses used one query for both 1 and 25 jobs, with and without filtering.
 
 **Still to verify.** Direct bulk inserts bypass the shared functions. The seed must check every job against its latest event. Measure the rendered API response's query count and run the seeded query plans in Decision 1.1 before making performance claims.
+
+### Phase 3A — Job REST API and cursor pagination · 2026-12-22
+
+**Scope.** The [six HTTP operations](README.md#dashboard-and-rest-api) cover creating, listing, retrieving, changing, advancing, and deleting jobs. Phase 3B will add the two reporting endpoints separately so we can review aggregation and snapshot consistency together.
+
+**Request handling.** Use explicit [APIView methods](backend/jobs/views.py) with separate [input and output serializers](backend/jobs/serializers.py). A ModelViewSet generates more operations than we need and would require replacing its default writes. Function-based views would combine several HTTP methods in a single function. Each method here selects its own Phase 2 service. Unknown fields fail validation so a typo in `expected_status` cannot silently bypass the stale-write check.
+
+**Errors.** The previous decision specified HTTP 409 for stale writes. The [shared handler](backend/config/errors.py) now standardizes `code`, `message`, and `details` across responses, including framework and health errors. A conflict puts the expected and observed statuses in `details`. PATCH accepts just `{"status":"RUNNING"}`. The advance route requires an expectation.
+
+**Pagination.** DRF's built-in cursor uses the first ordering field and an offset for ties. With DRF 3.18.3 and 1,100 in-memory jobs sharing a timestamp, pages 41–43 repeated IDs 100 through 76 at the default offset cutoff of 1,000. Raising the cutoff postpones that problem. Our [cursor](backend/jobs/pagination.py) stores both `created_at` and `id`, plus direction and the status filter. Django signs the token. It grants no permissions.
+
+**Tradeoffs.** We maintain a small amount of PostgreSQL-specific SQL to compare the timestamp and ID as a pair. Both values are bound parameters. A page reads up to one extra row to check for more results. Previous requests read the nearest newer jobs first and reverse those rows for display. Page size defaults to 25 and is capped at 100. Live changes can affect later pages.
+
+**Verification.** All 39 tests passed. The regression test traverses 44 pages forward and back without gaps or duplicates. Each rendered list response took one query, including filtered lists. A separate disposable HTTP run verified plain PATCH (200), missing advance expectation (400), a stale expectation (409), and deletion (204). Seeded query plans are still pending.
 
 ## Template for future decisions
 

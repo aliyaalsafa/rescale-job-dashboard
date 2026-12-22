@@ -23,6 +23,8 @@ WSGI_APPLICATION = "config.wsgi.application"
 TEST_RUNNER = "config.test_runner.RequiredTestsRunner"
 REST_FRAMEWORK = {
     "DEFAULT_RENDERER_CLASSES": ["rest_framework.renderers.JSONRenderer"],
+    "DEFAULT_PARSER_CLASSES": ["rest_framework.parsers.JSONParser"],
+    "EXCEPTION_HANDLER": "config.errors.api_exception_handler",
 }
 
 # Both Compose projects have a private service named db. Each supplies its own

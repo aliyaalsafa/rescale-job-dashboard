@@ -2,7 +2,7 @@
 
 This project will let people manage computational jobs in a dashboard and let an AI agent work with the same jobs through the Model Context Protocol (MCP).
 
-**Phase 2** — Django now stores jobs and status history in PostgreSQL. The [job functions](#jobs-and-status-history) are available in Python. Only the health endpoint is exposed over HTTP. The job API, sample data, dashboard, and MCP server are still pending. See the [design decisions](DECISIONS.md) and [read-only skill](skills/job-health-report/SKILL.md).
+**Phase 3A** — The [job REST API](#dashboard-and-rest-api) supports creation, retrieval, status changes, deletion, filtering, and cursor pagination. Summary and activity reports, sample data, the dashboard, and the MCP server are still pending. See the [design decisions](DECISIONS.md) and [read-only skill](skills/job-health-report/SKILL.md).
 
 **PostgreSQL is required** for jobs and their status history. Django and Django REST Framework will serve the React and TypeScript dashboard and the Python MCP server through the same REST API.
 
@@ -56,7 +56,7 @@ The defaults work without a `.env` file. If port 8000 is busy, run `make up BACK
 | --- | --- | --- |
 | Django health check | `http://127.0.0.1:8000/health/` | `BACKEND_PORT` |
 | Dashboard (planned) | `http://127.0.0.1:5173/` | `FRONTEND_PORT` |
-| Job API (planned) | `http://127.0.0.1:8000/api/jobs/` | `BACKEND_PORT` |
+| Job API | [http://127.0.0.1:8000/api/jobs/](http://127.0.0.1:8000/api/jobs/) | `BACKEND_PORT` |
 | MCP server (planned) | `http://127.0.0.1:8001/mcp` | `MCP_PORT` |
 
 Once all three services are implemented, you can override all ports for one startup.
@@ -95,7 +95,7 @@ Use the [shared Python functions](backend/jobs/services.py) for application writ
 | `advance_job(job_id, new_status, *, expected_status)` | Require the observed status. Allow PENDING to RUNNING, then RUNNING to COMPLETED or FAILED, one step per call. |
 | `delete_job(job_id)` | Delete the selected job and its history together. |
 
-Django's `transaction.atomic` rolls back both writes if either fails. For status changes, `select_for_update()` locks that job until the transaction ends. A waiting writer then sees the committed status. A mismatched expectation raises `StatusConflict` before any write. Otherwise, requesting the current status leaves the history and `updated_at` untouched. The planned API will translate conflicts to HTTP 409.
+Django's `transaction.atomic` rolls back both writes if either fails. For status changes, `select_for_update()` locks that job until the transaction ends. A waiting writer then sees the committed status. A mismatched expectation raises `StatusConflict` before any write. Otherwise, requesting the current status leaves the history and `updated_at` untouched. The API translates conflicts to HTTP 409.
 
 PostgreSQL rejects blank names and unknown statuses. Direct writes such as `bulk_create` can bypass the functions that keep current status and history in sync. The sample loader will check every job against its latest event.
 
@@ -103,14 +103,51 @@ PostgreSQL rejects blank names and unknown statuses. Direct writes such as `bulk
 
 The React dashboard will use TypeScript, Vite, plain CSS, and the browser's Fetch API. It will show job names and current statuses, refresh after each successful change, and display an error when a request fails.
 
-| Dashboard action | Django request | Behavior |
-| --- | --- | --- |
-| Browse or filter jobs | `GET /api/jobs/` | Return one cursor page with each job's `id`, `name`, `current_status`, `created_at`, and `updated_at`. Filter by current status and reset the cursor when the filter changes. |
-| Create a job | `POST /api/jobs/` | Trim `name`, reject blank names and names over 255 characters, and allow duplicates. Save the job and its initial PENDING event together. |
-| Change status | `PATCH /api/jobs/<id>/` | Accept `status` and optional `expected_status`. Save each actual change and its history event together. |
-| Delete a job | `DELETE /api/jobs/<id>/` | Delete the job and all its status history. |
+After `make up`, open [the job list](http://127.0.0.1:8000/api/jobs/). Use JSON for request bodies. A job response contains `id`, `name`, `current_status`, `created_at`, and `updated_at`. The local API has no authentication.
 
-The dashboard can use any of the four statuses. The [MCP write policy](#write-permissions-and-safeguards) uses a separate route with stricter rules.
+| Action | Django request | Behavior |
+| --- | --- | --- |
+| Browse or filter | `GET /api/jobs/` | Return one page, newest first, with HTTP 200. |
+| Read one job | `GET /api/jobs/<id>/` | Return the job with HTTP 200. |
+| Create | `POST /api/jobs/` | Send `{"name":"Simulation"}`. Return the new PENDING job with HTTP 201. Names are trimmed, may repeat, and must contain 1–255 characters. |
+| Change status | `PATCH /api/jobs/<id>/` | Send `{"status":"RUNNING"}` alone or include `expected_status`. Return the job with HTTP 200. All four statuses are allowed. |
+| Advance one step | `POST /api/jobs/<id>/advance/` | Send both `expected_status` and `new_status`. Enforce the [forward-only policy](#write-permissions-and-safeguards). Return the job with HTTP 200. |
+| Delete | `DELETE /api/jobs/<id>/` | Delete the job and all its history. Return HTTP 204 with an empty body. |
+
+### Try a plain PATCH
+
+These optional curl commands create a job in the development database. Enter its returned ID at the prompt. The second request needs only `status`.
+
+```bash
+curl -i -H 'Content-Type: application/json' -d '{"name":"Simulation"}' \
+  http://127.0.0.1:8000/api/jobs/
+printf '\nEnter the new job ID and press Return. '
+read -r job_id
+curl -i -X PATCH -H 'Content-Type: application/json' -d '{"status":"RUNNING"}' \
+  "http://127.0.0.1:8000/api/jobs/${job_id}/"
+```
+
+To finish that RUNNING job through the stricter route, send `{"expected_status":"RUNNING","new_status":"COMPLETED"}` to `POST /api/jobs/<id>/advance/`. Omitting the expectation there returns HTTP 400.
+
+### Cursor pagination
+
+Start with `GET /api/jobs/?status=RUNNING&limit=25`. Omit `status` to see all statuses. The default page size is 25 and the allowed range is 1–100. Use `results` and `returned_count` for this page. A true `has_more` means there is a `next_cursor` for older jobs. Pass its value as the URL-encoded `cursor` parameter on the next request. Use `previous_cursor` for newer jobs. Unavailable cursors are `null`.
+
+Keep the same status filter while paging. Start over without a cursor when changing filters. The [signed cursor](backend/jobs/pagination.py) records the timestamp and ID together so equal timestamps can cross page boundaries. Each page reads live data. Changes to a job's status can move it into or out of a filtered list. The API reads one extra row to detect another page and skips a global count.
+
+### Error responses
+
+Every application error has a machine-readable `code`, a human-readable `message`, and a `details` object. Field validation errors map field names to lists of messages in `details`. Unused details are `{}`. For example, a stale expectation returns HTTP 409 even if the requested status already matches.
+
+```json
+{
+  "code": "status_conflict",
+  "message": "The job status changed. Refresh the job before deciding what to do.",
+  "details": {"expected_status": "PENDING", "current_status": "RUNNING"}
+}
+```
+
+Invalid fields, disallowed transitions, and invalid cursors return 400. Missing jobs and unknown routes return 404, unsupported methods return 405, and unsupported request media types return 415. Health check failures return 503. Unexpected server failures return 500 without a traceback in the response.
 
 ## Sample data and expected results
 
@@ -199,7 +236,7 @@ In the reference demo, job 71 failed twice and then completed. It contributes tw
 
 ### Write permissions and safeguards
 
-The dashboard and MCP server will both call Django's REST API. Django will validate changes and keep each job's current status consistent with its history. The MCP server will have no database credentials.
+The dashboard and MCP server will both call Django's REST API. Django validates changes and keeps each job's current status consistent with its history. The MCP server will have no database credentials.
 
 | Action | Dashboard and regular REST API | MCP tools |
 | --- | --- | --- |
@@ -209,7 +246,7 @@ The dashboard and MCP server will both call Django's REST API. Django will valid
 | Reopen a `COMPLETED` or `FAILED` job | Allowed | Blocked |
 | Delete a job and its history | `DELETE /api/jobs/<id>/` | No delete tool or generic HTTP tool |
 
-Django will use one shared function for both status routes. It locks the job and checks `expected_status` first when supplied. A mismatch returns `409 Conflict` even if the requested target already matches the locked row. A same-status PATCH that passes this check leaves `updated_at` and history unchanged. A plain PATCH can overwrite a more recent change. Comparing statuses cannot detect a change away from the expected state and back again.
+Django uses one shared function for both status routes. It locks the job and checks `expected_status` first when supplied. A mismatch returns `409 Conflict` even if the requested target already matches the locked row. A same-status PATCH that passes this check leaves `updated_at` and history unchanged. A plain PATCH can overwrite a more recent change. Comparing statuses cannot detect a change away from the expected state and back again.
 
 **Every MCP write requires confirmation for one specific change.** The [MCP host](https://modelcontextprotocol.io/specification/latest/server/tools) can enforce approval before dispatch. The tool description tells the agent when to ask. Django checks the transition and the expected status but cannot verify that a person approved it.
 
@@ -229,11 +266,13 @@ Use the same command in a terminal and in CI. The runner supplies empty input to
 
 The [test runner](scripts/test.sh) uses [a separate Compose file](docker-compose.test.yml) with a unique, printed project name, its own PostgreSQL server, and no published host ports or development settings. The API starts on `rescale_test`. Django creates a temporary `test_rescale_test` database on that server for its own tests. Missing tests, failed checks, and cleanup errors all result in a nonzero exit.
 
-The runner checks HTTP readiness, Django configuration, applied migrations, and whether any model changes lack migrations. The Django suite currently has 20 tests.
+The runner checks HTTP readiness, Django configuration, applied migrations, and whether any model changes lack migrations. The Django suite currently has 39 tests.
 
 - [Health tests](backend/config/tests.py) verify a real PostgreSQL query, a 503 response that omits database error details, and rejection of POST.
-- [Model tests](backend/jobs/tests/test_models.py) check database constraints, creation time ties, and one query to read current statuses for either 1 or 25 jobs, with and without a status filter. Measuring the full HTTP response comes with the job API.
+- [Model tests](backend/jobs/tests/test_models.py) check database constraints, creation time ties, and the query count for reading current statuses.
 - [Write tests](backend/jobs/tests/test_services.py) cover initial history, duplicate names, invalid input, all status pairs under both policies, stale and repeated changes, timestamp ties, rollback, and deletion. Two independent PostgreSQL connections compete to finish one job. Only one may succeed, and the latest event must agree with the stored status.
+- [API tests](backend/jobs/tests/test_api.py) exercise create, read, plain and conditional PATCH, advance, deletion, and the shared error format. They verify HTTP 409 on stale writes, unchanged timestamps and history on repeats, and rejection of missing expectations on advance.
+- [Pagination tests](backend/jobs/tests/test_pagination.py) check one query per rendered page with and without filtering, including 1 and 25 results. They also cover malformed cursors, a deleted page boundary, and paging both ways through 1,100 jobs with the same timestamp.
 
 #### Test timeouts
 
@@ -259,10 +298,7 @@ The test project's containers, network, or volumes may remain. Once Docker respo
 | Planned location | Checks |
 | --- | --- |
 | `frontend/` | Install with [`npm ci`](https://docs.npmjs.com/cli/v11/commands/npm-ci/) and the committed `package-lock.json` during the image build. Once services are ready, run `npm run typecheck` for TypeScript and `npm run build` for the Vite production bundle. |
-| `backend/jobs/tests/` | Use [Django's query counter](https://docs.djangoproject.com/en/5.2/topics/testing/tools/#django.test.TransactionTestCase.assertNumQueries) around the entire list response. One job and a full page should use the same fixed query count, both with and without a status filter. This catches an extra lookup per row. |
-| `backend/jobs/tests/` | For tied creation times, page by descending job ID with no gaps or repeats, including across page boundaries. |
-| `backend/jobs/tests/` | A same-status PATCH with no expectation or a matching one leaves `updated_at` and history unchanged. A stale expectation still returns 409, even if the target matches the current status. |
-| `backend/jobs/tests/` | Exercise creation, both status policies, and deletion through HTTP. Verify that rejected requests leave both tables unchanged and successful changes preserve the history rules. |
+| `backend/jobs/tests/` | Test live summary counts, UTC activity boundaries, repeat failures, recoveries, and the ten-job cap for recent failure examples. |
 | `mcp_server/tests/` | Record outgoing HTTP requests for all five tools. Reads use only GET. A valid `advance_job` sends exactly one `POST /api/jobs/<id>/advance/` with the expected and new statuses. Reject any other write route, PATCH, DELETE, or retry after 409. |
 | `mcp_server/tests/` | Unit-test the name sanitizer with ordinary Unicode, line breaks, unsafe controls, bidirectional formatting, and names of 79, 80, and 81 characters. Check both the output and the truncation flag. |
 | `tests/integration/` | Use the official Python MCP client over Streamable HTTP to discover exactly the five tools, check their read-only hints, verify an unsupported delete request leaves the job intact, and exercise the cases below. |
@@ -361,6 +397,6 @@ Total time and accessible session transcript or recording links are pending.
 
 ## Remaining work
 
-Next, implement the job REST API and cursor pagination. Then add the sample loader, MCP server, dashboard, and their tests. Verify the complete clean checkout workflow and installed skill with a live agent. Measure full-stack cold runs before finalizing timeouts. The larger scale run is optional.
+Phase 3B adds the summary and activity endpoints. Then add the sample loader, MCP server, dashboard, and their tests. Verify the complete clean checkout workflow and installed skill with a live agent. Measure full-stack cold runs before finalizing timeouts. The larger scale run is optional.
 
 See [DECISIONS.md](DECISIONS.md) for design choices and alternatives.
