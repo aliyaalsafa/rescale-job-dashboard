@@ -171,7 +171,7 @@ Compute the activity bounds once per call. Use the same inclusive start and excl
 
 ### Decision 8 — Read-only health report and repeatable sample data · 2026-12-21
 
-**Status.** Design approved. The [skill](skills/job-health-report/SKILL.md) and [Codex installation steps](README.md#install-the-skill-in-codex-cli) are documented. Seed execution, live agent checks, and benchmarks await implementation.
+**Status.** Phase 4A implements the [sample loader](backend/jobs/management/commands/seed_jobs.py). The [skill](skills/job-health-report/SKILL.md) and [Codex installation steps](README.md#install-the-skill-in-codex-cli) are documented. Live agent checks and benchmarks are pending.
 
 **Skill.** Use the two read tools in Decision 6 for requests such as “health report”, “show recent job failures”, and “how are my jobs doing?” Never propose changing any job. A failure investigation would require logs we do not store. A lifecycle demo would introduce writes into a reporting task.
 
@@ -229,7 +229,7 @@ Compute the activity bounds once per call. Use the same inclusive start and excl
 
 ### Decision 10 — Service directories and the development stack · 2026-12-21
 
-**Status.** Phase 1 implements the backend image, development and test Compose files, and `make build`, `up`, `test`, `stop`, and `clean`. The frontend, MCP service, and seed commands remain planned.
+**Status.** Phase 1 implements the backend image, development and test Compose files, and `make build`, `up`, `test`, `stop`, and `clean`. Phase 4A adds `make seed` and `make reseed`. The frontend and MCP service remain planned.
 
 **Repository.** Keep `backend/`, `frontend/`, and `mcp_server/` separate. Each owns its Dockerfile, dependency files, and service tests. Keep the live client tests in `tests/integration/`, the runner and optional verification script in `scripts/`, and both Compose files and the Makefile at the root. Use the official PostgreSQL image. A shared Python image would save a Dockerfile but install Django and its database dependencies in the MCP service. MCP needs only the REST connection to Django.
 
@@ -292,6 +292,18 @@ Compute the activity bounds once per call. Use the same inclusive start and excl
 **Cost.** We maintain some PostgreSQL-specific SQL. One statement can still scan or materialize many rows. The summary examines jobs or index entries, and the activity report counts the entire window before capping the examples. Check both plans on seeded data before changing indexes or adding a cache.
 
 **Verification.** All 49 tests passed, including one database statement per report. A separate disposable HTTP check returned 13 failure events across 12 jobs with 10 examples. In another check we paused the activity statement inside PostgreSQL and committed a recovery and deletion from a second connection. The in-progress report retained the earlier counts and statuses. The next request reflected both changes.
+
+### Phase 4A — Repeatable sample data and safe replacement · 2026-12-22
+
+**Generating the sample.** The [timelines](backend/jobs/sample_data.py) reserve the 15 curated IDs within the [scenario quotas](EVALS.md#sample-mix). A local random generator with a fixed seed spreads the other timestamps across the recent and older periods. All ages use one PostgreSQL clock reading. Each job takes its creation time from the first event and its status and update time from the last. The model defaults allow us to supply those values explicitly.
+
+**Loading and IDs.** The [management command](backend/jobs/management/commands/seed_jobs.py) calls Django's `bulk_create` in batches of 2,000 jobs followed by their history. That bounds Python memory and avoids performing a service call per event. A separate PostgreSQL `COPY` loader would add code to maintain. Explicit primary keys preserve the demo IDs and give tied events a predictable order. They bypass PostgreSQL's counters, so we restart both sequences at the highest inserted ID plus one. Unlike `setval()`, `ALTER SEQUENCE ... RESTART` rolls back with the transaction.
+
+**Protecting existing jobs.** A normal seed checks for existing data before locking. If both tables look empty it locks out concurrent writers, checks again and loads only if both remain empty. A reseed preview only reads. Make ignores exported confirmation and passes authorization only for `make reseed CONFIRM=1`. Django checks the flag again. Confirmed replacement takes an exclusive lock before counting and printing what will be deleted. Truncating both tables together avoids per-row deletion work, though other requests may wait until commit.
+
+**Verification before commit.** The bulk load bypasses the shared status function. A left join with the newest event per job catches missing history and inconsistent statuses or update times. The same summary and activity queries used by the API must match independent expected counts, failure IDs and truncation. Any failure rolls back replacement. After commit the command prints expected and observed results and runs `VACUUM ANALYZE`. A maintenance failure reports that the data was committed.
+
+**Results.** All 58 tests passed. The [nine seed tests](backend/jobs/tests/test_seed.py) use 83 jobs, including every curated case. A separate full load and confirmed reseed matched [all expected numbers](README.md#sample-data-and-expected-results) over HTTP with no integrity errors. An ordinary POST received ID 120001 and its initial event received ID 358807. Repeating the seed and trying missing, invalid and inherited confirmation preserved that job, its status change and the counters. Query benchmarks remain for Phase 4B.
 
 ## Template for future decisions
 

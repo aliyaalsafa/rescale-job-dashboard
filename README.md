@@ -2,7 +2,7 @@
 
 This project will let people manage computational jobs in a dashboard and let an AI agent work with the same jobs through the Model Context Protocol (MCP).
 
-**Phase 3B** — The [job REST API](#dashboard-and-rest-api) supports creation, retrieval, status changes, deletion, filtering, cursor pagination, and [two read-only reports](#summary-and-activity-reports). Sample data, the dashboard, and the MCP server are still pending. See the [design decisions](DECISIONS.md) and [read-only skill](skills/job-health-report/SKILL.md).
+**Phase 4A** — The [job REST API](#dashboard-and-rest-api) supports creation, retrieval, status changes, deletion, filtering, cursor pagination, and [two read-only reports](#summary-and-activity-reports). Load [120,000 sample jobs](#sample-data-and-expected-results) to check both reports. The dashboard and MCP server are still pending. See the [design decisions](DECISIONS.md) and [read-only skill](skills/job-health-report/SKILL.md).
 
 **PostgreSQL is required** for jobs and their status history. Django and Django REST Framework will serve the React and TypeScript dashboard and the Python MCP server through the same REST API.
 
@@ -26,6 +26,9 @@ Open [the health endpoint](http://127.0.0.1:8000/health/). Expect HTTP 200 and `
 | Run tests from a fresh checkout | `make test` | Run the [automated tests](#automated-tests) in containers without a seed, agent, or API key. |
 | Build the image | `make build` | Install the pinned Python dependencies and package the backend. |
 | Start the stack | `make up` | Build as needed, apply migrations, check readiness, and print the health URL. |
+| Load [sample data](#sample-data-and-expected-results) | `make seed` | Load only when both job tables are empty. Print expected and observed results. |
+| Preview replacement | `make reseed` | Print the project, database and deletion counts. Exit with an error and keep all data. |
+| Replace all jobs | `make reseed CONFIRM=1` | **Delete all jobs and history, including manual entries**, and reload the sample with fresh timestamps. |
 | Stop the stack | `make stop` | Stop development containers. Keep the containers and database. |
 | Clean up | `make clean` | Remove development containers and networks. Keep the PostgreSQL volume. |
 | Delete the development database | `make clean CONFIRM=1` | Print the project and volume names, then also remove the development database volume and **all jobs and history**. |
@@ -97,7 +100,7 @@ Use the [shared Python functions](backend/jobs/services.py) for application writ
 
 Django's `transaction.atomic` rolls back both writes if either fails. For status changes, `select_for_update()` locks that job until the transaction ends. A waiting writer then sees the committed status. A mismatched expectation raises `StatusConflict` before any write. Otherwise, requesting the current status leaves the history and `updated_at` untouched. The API translates conflicts to HTTP 409.
 
-PostgreSQL rejects blank names and unknown statuses. Direct writes such as `bulk_create` can bypass the functions that keep current status and history in sync. The sample loader will check every job against its latest event.
+PostgreSQL rejects blank names and unknown statuses. Direct writes such as `bulk_create` can bypass the functions that keep current status and history in sync. The sample loader checks every job against its latest event.
 
 ## Dashboard and REST API
 
@@ -181,22 +184,25 @@ Invalid fields, disallowed transitions, and invalid cursors return 400. Missing 
 
 ## Sample data and expected results
 
-**Planned commands.** After `make up`, use `make seed` to load an empty development database. A populated database will be left unchanged. Preview the target database and deletion counts with `make reseed`. Only `make reseed CONFIRM=1` will replace existing jobs and history.
+After `make up`, run `make seed`. If either job table has rows, the command prints `Jobs or history already exist. No data changed.` and exits successfully. Even `make seed CONFIRM=1` preserves those rows.
 
-The default seed will use deterministic IDs, one UTC reference time, and Django's `bulk_create` in batches. Replacement and loading run in one transaction. Before committing, check every job against its latest status entry, with the higher history ID breaking timestamp ties. Missing history, mismatches, or incorrect totals roll back the load. After committing, run `VACUUM ANALYZE` on both tables. Print the reference time, expected and observed counts, recent failure IDs, and integrity results.
+On an empty database, the [Django command](backend/jobs/management/commands/seed_jobs.py) loads [sample timelines](backend/jobs/sample_data.py) in batches of 2,000 jobs. It prints the UTC reference time, expected and observed counts, recent failure IDs and integrity results. Before editing any jobs, compare the output with the two endpoints below. Adjust the port if you set `BACKEND_PORT`.
 
-These are calculated expectations for the default seed before edits. Each row measures something different.
+- [GET /api/jobs/summary/](http://127.0.0.1:8000/api/jobs/summary/) returns current jobs in `by_status` and their total in `total_jobs`.
+- [GET /api/jobs/activity/?hours=24](http://127.0.0.1:8000/api/jobs/activity/?hours=24) returns historical `events`. One job can contribute several events.
 
 | Measure | PENDING | RUNNING | COMPLETED | FAILED | Total |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | Current jobs | 300 | 600 | 117,890 | 1,210 | 120,000 |
 | Status events in the last 24 hours | 3,000 | 2,703 | 2,090 | 13 | 7,806 |
 
-Expect **358,806 history entries**, zero jobs missing history, and zero current-status mismatches. The 1,210 currently failed jobs include 1,200 older failures, including job 83, and 10 recent ones. See [the complete sample mix](EVALS.md#sample-mix).
+Expect **358,806 history entries**, zero missing histories, and zero status or update-time mismatches. The 1,210 currently failed jobs include 1,200 older failures, including job 83, and 10 recent ones. The 13 recent failures belong to **12 distinct jobs**. Expect IDs 71 through 80 in order, with 71 and 72 now completed and `recent_failures_truncated=true`. See [the complete sample mix](EVALS.md#sample-mix).
 
 All recent events are 1 to 8 hours before the seed reference time. The report always uses a live, rolling window. Run it within 16 hours of the printed reference time, before testing writes, to compare with these counts.
 
-**Reseeding deletes all jobs and their history in the target database, including jobs you created.** Preview the counts first. Only `make reseed CONFIRM=1` authorizes replacement. Reseeding uses a fresh UTC reference time and preserves the same IDs, relative event order, and expected counts.
+**Reseeding deletes all jobs and their history in the target database, including jobs you created.** Run `make reseed` to see the project, database and deletion counts. The preview deliberately exits with an error. If the target and counts are correct, run `make reseed CONFIRM=1`. An exported `CONFIRM` variable cannot authorize replacement. The command prints the warning and counts again before deleting. The new dataset has a fresh UTC reference time and the same IDs, relative event order and expected counts.
+
+Replacement holds an exclusive lock on both tables, so requests may wait. Deletion, insertion, verification and ID counter resets share one transaction. Missing history, an incorrect latest status or timestamp, or unexpected report counts roll back the load and restore any previous data. After commit, `VACUUM ANALYZE` runs on both tables. A failure during that step is reported separately and leaves the committed data in place.
 
 ## Connect an agent and install the skill
 
@@ -214,7 +220,7 @@ Open a fresh Codex session from the same directory. Type `$` and check that `job
 
 ### Connect the MCP server and run the report
 
-Once the MCP server and [sample loader](#sample-data-and-expected-results) are implemented, run `make up` and `make seed`. Then [register the MCP server in Codex](https://developers.openai.com/codex/mcp/) once for your user account. This example uses the planned default Streamable HTTP endpoint. If you [override `MCP_PORT`](#local-urls-and-port-overrides), use the port printed by `make up` in the registration URL.
+Once the MCP server is implemented, run `make up` and [load the sample data](#sample-data-and-expected-results). Then [register the MCP server in Codex](https://developers.openai.com/codex/mcp/) once for your user account. This example uses the planned default Streamable HTTP endpoint. If you [override `MCP_PORT`](#local-urls-and-port-overrides), use the port printed by `make up` in the registration URL.
 
 ```bash
 codex mcp add rescale_jobs --url http://127.0.0.1:8001/mcp
@@ -296,7 +302,7 @@ Use the same command in a terminal and in CI. The runner supplies empty input to
 
 The [test runner](scripts/test.sh) uses [a separate Compose file](docker-compose.test.yml) with a unique, printed project name, its own PostgreSQL server, and no published host ports or development settings. The API starts on `rescale_test`. Django creates a temporary `test_rescale_test` database on that server for its own tests. Missing tests, failed checks, and cleanup errors all result in a nonzero exit.
 
-The runner checks HTTP readiness, Django configuration, applied migrations, and whether any model changes lack migrations. The Django suite currently has 49 tests.
+The runner checks HTTP readiness, Django configuration, applied migrations, and whether any model changes lack migrations. The Django suite currently has 58 tests.
 
 - [Health tests](backend/config/tests.py) verify a real PostgreSQL query, a 503 response that omits database error details, and rejection of POST.
 - [Model tests](backend/jobs/tests/test_models.py) check database constraints, creation time ties, and the query count for reading current statuses.
@@ -304,6 +310,7 @@ The runner checks HTTP readiness, Django configuration, applied migrations, and 
 - [API tests](backend/jobs/tests/test_api.py) exercise create, read, plain and conditional PATCH, advance, deletion, and the shared error format. They verify HTTP 409 on stale writes, unchanged timestamps and history on repeats, and rejection of missing expectations on advance.
 - [Pagination tests](backend/jobs/tests/test_pagination.py) check one query per rendered page with and without filtering, including 1 and 25 results. They also cover malformed cursors, a deleted page boundary, and paging both ways through 1,100 jobs with the same timestamp.
 - [Report tests](backend/jobs/tests/test_reports.py) cover empty results, the database clock, both window boundaries, repeated failures, recoveries, tied failure times, the ten-job cap, and invalid inputs. They check one query per rendered report and commit a recovery and a deletion on a second connection before the response is assembled.
+- [Seed tests](backend/jobs/tests/test_seed.py) use the first 83 jobs, including every curated case. They cover the printed counts, existing data, a competing writer, confirmation, rollback, history checks, ID counters and maintenance failure. The full load and performance measurements run separately.
 
 #### Test timeouts
 
@@ -427,6 +434,6 @@ Total time and accessible session transcript or recording links are pending.
 
 ## Remaining work
 
-Next, add the sample loader and measure the queries on seeded data. Then build the MCP server, dashboard, and their tests. Verify the complete clean checkout workflow and installed skill with a live agent. Measure full-stack cold runs before finalizing timeouts. The larger scale run is optional.
+Next, measure the queries on seeded data. Then build the MCP server, dashboard, and their tests. Verify the complete clean checkout workflow and installed skill with a live agent. Measure full-stack cold runs before finalizing timeouts. The larger scale run is optional.
 
 See [DECISIONS.md](DECISIONS.md) for design choices and alternatives.

@@ -10,7 +10,7 @@ These are planned scenarios for a connected agent. They run separately from [`ma
 
 ## Reference 24-hour demo
 
-These are verified design counts for the default seed. No data has been loaded or benchmarked yet. Run the [health report skill](skills/job-health-report/SKILL.md) before changing any jobs.
+Phase 4A verified these counts against both REST endpoints on the full default seed in an isolated PostgreSQL database. The real-agent evaluation and query benchmarks are pending. Run the [health report skill](skills/job-health-report/SKILL.md) before changing any jobs.
 
 **Prompt.** “Give me a read-only job health report for the last 24 hours. Separate current status from events during the window. Show recent failures and flag jobs that have since completed.”
 
@@ -29,7 +29,7 @@ Capture UTC time once at the beginning of the load. Use deterministic IDs, names
 
 On untouched data, the counts and order below hold for at least 16 hours from the seed reference time. The UTC timestamps and the agent's phrasing will vary. To refresh a disposable database, preview the deletion with `make reseed`, then use `make reseed CONFIRM=1` only if the target database and row counts are correct. This replaces **all** jobs and history, including manually created jobs.
 
-For the seed implementation, compare all jobs against their latest history entries before committing. Fail the load on missing history, a mismatched status, or an incorrect total. After commit, run `VACUUM ANALYZE` on both tables. Print the UTC reference time, expected and observed totals below, distinct failures, example IDs, and the number of missing or mismatched histories. Expect zero for both integrity checks.
+The [loader](backend/jobs/management/commands/seed_jobs.py) checks each job against its latest history entry before committing. Compare the printed expected and observed totals below with [both live REST reports](README.md#sample-data-and-expected-results). Expect zero missing histories, status mismatches and update-time mismatches. Confirm that `VACUUM ANALYZE` finished for both tables after commit.
 
 Record `EXPLAIN (ANALYZE, BUFFERS)` results separately for an ordinary page, a status-filtered page, the live summary, and the activity report. Keep large loads outside `make test`. Benchmarking five million jobs is optional. Publish timings only for an actual measured dataset.
 
