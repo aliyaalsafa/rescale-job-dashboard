@@ -2,7 +2,7 @@
 
 This project will let people manage computational jobs in a dashboard and let an AI agent work with the same jobs through the Model Context Protocol (MCP).
 
-**Phase 1** — Django, PostgreSQL, the health endpoint, and isolated foundation tests are implemented. The [design decisions](DECISIONS.md) and [read-only skill](skills/job-health-report/SKILL.md) describe the planned application. Job operations, sample data, the dashboard, and the MCP server are still pending.
+**Phase 2** — Django now stores jobs and status history in PostgreSQL. The [job functions](#jobs-and-status-history) are available in Python. Only the health endpoint is exposed over HTTP. The job API, sample data, dashboard, and MCP server are still pending. See the [design decisions](DECISIONS.md) and [read-only skill](skills/job-health-report/SKILL.md).
 
 **PostgreSQL is required** for jobs and their status history. Django and Django REST Framework will serve the React and TypeScript dashboard and the Python MCP server through the same REST API.
 
@@ -23,7 +23,7 @@ Open [the health endpoint](http://127.0.0.1:8000/health/). Expect HTTP 200 and `
 
 | Task | Command | Behavior |
 | --- | --- | --- |
-| Run tests from a fresh checkout | `make test` | Run the [Phase 1 checks](#automated-tests) in containers without a seed, agent, or API key. |
+| Run tests from a fresh checkout | `make test` | Run the [automated tests](#automated-tests) in containers without a seed, agent, or API key. |
 | Build the image | `make build` | Install the pinned Python dependencies and package the backend. |
 | Start the stack | `make up` | Build as needed, apply migrations, check readiness, and print the health URL. |
 | Stop the stack | `make stop` | Stop development containers. Keep the containers and database. |
@@ -44,7 +44,7 @@ Run `make up` again to reconnect to the preserved database. Cleanup applies only
 2. The one-time `migrate` service uses the backend image to run `python manage.py migrate --noinput`. This applies existing schema changes. An exit status of zero for this container means success. A failed migration blocks backend startup.
 3. Django's development server loads [settings](backend/config/settings.py) and [URL routes](backend/config/urls.py). The [health view](backend/config/health.py) executes `SELECT 1` through Django's database connection. The final startup check waits for the HTTP response before reporting success.
 
-Use `docker compose logs migrate backend` to diagnose startup. Inspect applied migrations with `docker compose exec backend python manage.py showmigrations`. Phase 1 includes Django's built-in auth and content type tables. The registered `jobs` app has no models yet.
+Use `docker compose logs migrate backend` to diagnose startup. After `make up`, run `docker compose exec backend python manage.py showmigrations jobs`. A check mark in `[X] 0001_initial` means Django applied the [migration](backend/jobs/migrations/0001_initial.py) that creates both job tables, their constraints, and indexes.
 
 This is a local development setup. The database defaults and Django secret key are for local use only. On macOS, Docker Desktop may ask for access if the checkout is in Documents. The development stack needs to read the two source directories below.
 
@@ -81,6 +81,23 @@ The Django services use the first two [bind mounts](https://docs.docker.com/engi
 | MCP | `./mcp_server/src` | `/app/src` |
 
 Vite and MCP have separate filesystems. Mounting these subdirectories leaves the frontend's `/app/node_modules` and each Python image's `/opt/venv` visible. Rebuild with `make up` after changing dependencies or files outside the mounted directories, such as `frontend/index.html` or the Vite configuration. PostgreSQL uses a named Docker volume. The test stack uses source copied into the images and has no bind mounts.
+
+## Jobs and status history
+
+The two [Django models](backend/jobs/models.py) describe PostgreSQL tables. A `Job` holds the current status so listing jobs needs no history lookups. Each `JobStatus` records one event. Use `job.history.first()` for the latest event. If timestamps tie, the higher event ID wins.
+
+Use the [shared Python functions](backend/jobs/services.py) for application writes.
+
+| Function | Behavior |
+| --- | --- |
+| `create_job(name)` | Trim and validate the name. Save the job and its initial PENDING event together. Names may repeat. |
+| `change_status(job_id, new_status, *, expected_status=None)` | Allow any recognized status, including reopening a finished job. |
+| `advance_job(job_id, new_status, *, expected_status)` | Require the observed status. Allow PENDING to RUNNING, then RUNNING to COMPLETED or FAILED, one step per call. |
+| `delete_job(job_id)` | Delete the selected job and its history together. |
+
+Django's `transaction.atomic` rolls back both writes if either fails. For status changes, `select_for_update()` locks that job until the transaction ends. A waiting writer then sees the committed status. A mismatched expectation raises `StatusConflict` before any write. Otherwise, requesting the current status leaves the history and `updated_at` untouched. The planned API will translate conflicts to HTTP 409.
+
+PostgreSQL rejects blank names and unknown statuses. Direct writes such as `bulk_create` can bypass the functions that keep current status and history in sync. The sample loader will check every job against its latest event.
 
 ## Dashboard and REST API
 
@@ -208,9 +225,15 @@ Django will use one shared function for both status routes. It locks the job and
 
 Run `make test` from the repository root with Docker running. No `.env`, `make up`, `make seed`, host Python, Node, agent, or API key is needed.
 
+Use the same command in a terminal and in CI. The runner supplies empty input to its background processes. This keeps Docker from trying to read your keyboard after migrations. Output still goes to your terminal.
+
 The [test runner](scripts/test.sh) uses [a separate Compose file](docker-compose.test.yml) with a unique, printed project name, its own PostgreSQL server, and no published host ports or development settings. The API starts on `rescale_test`. Django creates a temporary `test_rescale_test` database on that server for its own tests. Missing tests, failed checks, and cleanup errors all result in a nonzero exit.
 
-**Phase 1 coverage.** The runner checks HTTP readiness, Django configuration, applied migrations, and whether any model changes lack migrations. The [three health tests](backend/config/tests.py) verify a real PostgreSQL query, a 503 response that omits database error details, and rejection of POST. The full MCP client suite is still pending.
+The runner checks HTTP readiness, Django configuration, applied migrations, and whether any model changes lack migrations. The Django suite currently has 20 tests.
+
+- [Health tests](backend/config/tests.py) verify a real PostgreSQL query, a 503 response that omits database error details, and rejection of POST.
+- [Model tests](backend/jobs/tests/test_models.py) check database constraints, creation time ties, and one query to read current statuses for either 1 or 25 jobs, with and without a status filter. Measuring the full HTTP response comes with the job API.
+- [Write tests](backend/jobs/tests/test_services.py) cover initial history, duplicate names, invalid input, all status pairs under both policies, stale and repeated changes, timestamp ties, rollback, and deletion. Two independent PostgreSQL connections compete to finish one job. Only one may succeed, and the latest event must agree with the stored status.
 
 #### Test timeouts
 
@@ -223,7 +246,9 @@ Before the first Docker command, the runner reserves **60 seconds for cleanup** 
 | Run checks | 2 minutes starting after readiness. All checks share this limit, including future frontend and MCP tests. |
 | Clean up | Start immediately on success, failure, timeout, or interruption. Allow 60 seconds from cleanup start, even on an early exit. Finish as soon as teardown completes. |
 
-Each phase includes five seconds for stopping hung processes. `TEST_TIMEOUT_MINUTES` accepts whole minutes starting at 6. Every timeout message identifies the test project, phase, elapsed time, phase limit, and active `TEST_TIMEOUT_MINUTES` value.
+Each phase reserves its last five seconds for stopping hung processes and printing diagnostics. A two-minute startup can therefore report a timeout at 115 seconds. `TEST_TIMEOUT_MINUTES` accepts whole minutes starting at 6. Every timeout message identifies the test project, phase, elapsed time, phase limit, and active `TEST_TIMEOUT_MINUTES` value.
+
+**Diagnosing a timeout.** Check the last startup message to see whether the runner reached migrations, server startup, or the HTTP health check. Before cleanup, the runner requests container states (including exited containers) and up to 40 timestamped log lines per container for this test project. The migration container removes itself on exit, so its output is in the earlier startup lines. If Docker stops responding, the runner cuts off diagnostics at the phase deadline. Cleanup still has its own 60 seconds.
 
 **If cleanup alone times out**, the runner will print `tests passed, cleanup timed out` and exit nonzero. If an earlier stage failed, it will preserve that error and report `cleanup timed out` separately. The runner will stop the local cleanup process at the deadline.
 
@@ -235,9 +260,9 @@ The test project's containers, network, or volumes may remain. Once Docker respo
 | --- | --- |
 | `frontend/` | Install with [`npm ci`](https://docs.npmjs.com/cli/v11/commands/npm-ci/) and the committed `package-lock.json` during the image build. Once services are ready, run `npm run typecheck` for TypeScript and `npm run build` for the Vite production bundle. |
 | `backend/jobs/tests/` | Use [Django's query counter](https://docs.djangoproject.com/en/5.2/topics/testing/tools/#django.test.TransactionTestCase.assertNumQueries) around the entire list response. One job and a full page should use the same fixed query count, both with and without a status filter. This catches an extra lookup per row. |
-| `backend/jobs/tests/` | For tied creation times, page by descending job ID with no gaps or repeats. For tied history timestamps, the higher history ID wins. |
+| `backend/jobs/tests/` | For tied creation times, page by descending job ID with no gaps or repeats, including across page boundaries. |
 | `backend/jobs/tests/` | A same-status PATCH with no expectation or a matching one leaves `updated_at` and history unchanged. A stale expectation still returns 409, even if the target matches the current status. |
-| `backend/jobs/tests/` | Check initial PENDING history, both transition policies, rollback, and competing writes. After each operation, verify that history exists and its newest status matches `current_status`. On deletion, check that both the job and its history disappear. |
+| `backend/jobs/tests/` | Exercise creation, both status policies, and deletion through HTTP. Verify that rejected requests leave both tables unchanged and successful changes preserve the history rules. |
 | `mcp_server/tests/` | Record outgoing HTTP requests for all five tools. Reads use only GET. A valid `advance_job` sends exactly one `POST /api/jobs/<id>/advance/` with the expected and new statuses. Reject any other write route, PATCH, DELETE, or retry after 409. |
 | `mcp_server/tests/` | Unit-test the name sanitizer with ordinary Unicode, line breaks, unsafe controls, bidirectional formatting, and names of 79, 80, and 81 characters. Check both the output and the truncation flag. |
 | `tests/integration/` | Use the official Python MCP client over Streamable HTTP to discover exactly the five tools, check their read-only hints, verify an unsupported delete request leaves the job intact, and exercise the cases below. |
@@ -312,7 +337,7 @@ echo "$work"
 
 **Other manual checks.** In disposable checkouts, try two simultaneous runs, Ctrl+C during startup, a broken migration, empty test discovery, and a stalled command. Concurrent runs must have separate projects. Failures and interrupts must return nonzero and attempt cleanup. A stall must end within the overall deadline. Check a cold build on both Apple Silicon and x86-64 when available.
 
-**Manual phase timeout check.** In a disposable clone, stall a test after the services are healthy. Try both `make test` and `make test TEST_TIMEOUT_MINUTES=60`. Expect the same short test deadline in both runs. Check that each message names the test phase and prints the active `TEST_TIMEOUT_MINUTES` value. Repeat with earlier phases using their full allowances. At the test cutoff, verify that cleanup has 60 seconds available and its deadline falls within the overall limit.
+**Manual phase timeout check.** In a disposable clone, stall a test after the services are healthy. Try both `make test` and `make test TEST_TIMEOUT_MINUTES=60`. Expect the same short test deadline in both runs. Check that each message names the test phase and prints the active `TEST_TIMEOUT_MINUTES` value. Look for both containers and their logs before cleanup. Repeat with earlier phases using their full allowances. At the test cutoff, verify that cleanup has 60 seconds available and its deadline falls within the overall limit.
 
 **Manual cleanup timeout check.** In a disposable clone, temporarily delay only teardown by 90 seconds. Leave Docker running. After a passing suite, expect a nonzero exit within 60 seconds of starting cleanup, the exact message `tests passed, cleanup timed out`, and a recovery command for that test project. Run the printed command and repeat the label checks above. Keep both timeout checks outside the four-check script.
 
@@ -336,6 +361,6 @@ Total time and accessible session transcript or recording links are pending.
 
 ## Remaining work
 
-Next, add job models, indexes, and transactional status changes. Then implement the REST API, sample loader, MCP server, dashboard, and their tests. Verify the complete clean checkout workflow and installed skill with a live agent. Measure full-stack cold runs before finalizing timeouts. The larger scale run is optional.
+Next, implement the job REST API and cursor pagination. Then add the sample loader, MCP server, dashboard, and their tests. Verify the complete clean checkout workflow and installed skill with a live agent. Measure full-stack cold runs before finalizing timeouts. The larger scale run is optional.
 
 See [DECISIONS.md](DECISIONS.md) for design choices and alternatives.

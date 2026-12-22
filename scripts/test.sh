@@ -4,6 +4,11 @@
 set -u -o pipefail
 set -m
 
+# With job control enabled, background commands inherit the caller's stdin.
+# Compose can still read it with -T, which only disables the container TTY.
+# Give every phase EOF so macOS cannot stop a worker for reading the terminal.
+exec </dev/null
+
 minutes=${TEST_TIMEOUT_MINUTES-30}
 # The build gets the remaining time. Changing the overall limit never makes
 # a stuck service, test or cleanup wait longer. Revisit after a full cold run.
@@ -32,9 +37,12 @@ build_images() {
 
 start_services() {
     # Compose waits for the authenticated database health check before migrate.
-    "${compose[@]}" run --rm -T backend python manage.py migrate --noinput &&
-        "${compose[@]}" up -d backend &&
-        "${compose[@]}" exec -T backend python -m config.wait_for_backend
+    echo "Applying test database migrations"
+    "${compose[@]}" run --rm -T backend python manage.py migrate --noinput || return $?
+    echo "Starting the Django server"
+    "${compose[@]}" up -d backend || return $?
+    echo "Waiting for Django's database-backed health check"
+    "${compose[@]}" exec -T backend python -m config.wait_for_backend
 }
 
 run_tests() {
@@ -44,9 +52,23 @@ run_tests() {
         "${compose[@]}" exec -T backend python manage.py test --noinput --verbosity 2
 }
 
-# Reserve the last five seconds of each phase for stopping a hung command.
-# Never let that grace period take time away from the next phase.
+timeout_report() {
+    # A stopped host process can leave every container healthy. This extra
+    # clue is optional so hosts without ps still get the Docker report.
+    if command -v ps >/dev/null && [[ $(ps -p "$worker" -o stat= 2>/dev/null) == *T* ]]; then
+        echo "The host worker is stopped. Check terminal input and shell job control."
+    fi
+    # Use the same isolated project, including any containers that have exited.
+    echo "== Container states for $project =="
+    "${compose[@]}" ps --all || echo "Could not read container states."
+    echo "== Recent logs for $project (up to 40 lines per container) =="
+    "${compose[@]}" logs --no-color --timestamps --tail 40 || echo "Could not read container logs."
+}
+
+# Stop the worker and collect diagnostics concurrently in the last five
+# seconds. Even an unresponsive Docker daemon must leave cleanup its full time.
 worker=
+report=
 run_phase() {
     local phase=$1 limit=$2 start=$SECONDS result
     shift 2
@@ -55,16 +77,25 @@ run_phase() {
     worker=$!
     while kill -0 "$worker" 2>/dev/null; do
         if (( SECONDS - start >= limit - 5 )); then
+            # A stalled test may have printed its name without a newline.
+            echo >&2
             echo "$phase timed out: $project, elapsed $((SECONDS-start))s, limit ${limit}s, TEST_TIMEOUT_MINUTES=$minutes" >&2
             if [[ $phase == build ]]; then
                 echo "For slow downloads, increase TEST_TIMEOUT_MINUTES, e.g. make test TEST_TIMEOUT_MINUTES=60" >&2
             fi
             kill -TERM -- "-$worker" 2>/dev/null
-            while kill -0 -- "-$worker" 2>/dev/null && (( SECONDS - start < limit )); do
+            (set +m; timeout_report) >&2 &
+            report=$!
+            while (( SECONDS - start < limit )); do
+                kill -0 -- "-$worker" 2>/dev/null || kill -0 -- "-$report" 2>/dev/null || break
                 sleep 1
             done
             kill -KILL -- "-$worker" 2>/dev/null
+            if kill -KILL -- "-$report" 2>/dev/null; then
+                echo "Docker diagnostics did not finish before the $phase deadline." >&2
+            fi
             worker=
+            report=
             return 124
         fi
         sleep 1
@@ -87,6 +118,9 @@ finish() {
     # An interrupt can arrive before the current phase has finished.
     if [[ -n $worker ]]; then
         kill -KILL -- "-$worker" 2>/dev/null
+    fi
+    if [[ -n $report ]]; then
+        kill -KILL -- "-$report" 2>/dev/null
     fi
     run_phase cleanup "$cleanup" "${down[@]}"
     result=$?

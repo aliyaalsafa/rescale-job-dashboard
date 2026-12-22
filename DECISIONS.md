@@ -24,7 +24,7 @@ I checked the backend requirements against the brief and asked for the summary a
 
 ### Decision 1.1 — Store `Job.current_status` and keep the full history · 2026-12-21
 
-**Status.** Approved for implementation, pending verification on seeded data.
+**Status.** Implemented in Phase 2. Query plans on seeded data are still pending.
 
 **Choice.** Keep every status change in `JobStatus`. Store a copy of the latest status on `Job` so the dashboard can filter jobs directly and the MCP server can count current statuses without reading the history. Use the history for questions about events during a time window.
 
@@ -192,7 +192,7 @@ Compute the activity bounds once per call. Use the same inclusive start and excl
 
 ### Decision 9 — A self-contained `make test` run · 2026-12-21
 
-**Status.** Phase 1 implements the isolated runner, Django health tests, and four developer verification scenarios. The frontend, jobs, and MCP checks in the run order below remain planned. The [current timeout budgets](README.md#test-timeouts) are provisional until we measure the full stack.
+**Status.** Phase 1 added the isolated runner, Django health tests, and four developer verification scenarios. Phase 2 added tests for job models and transactional writes. The job API, frontend, and MCP checks below remain planned. The [current timeout budgets](README.md#test-timeouts) are provisional until we measure the full stack.
 
 **Entry point.** A fresh checkout needs only Make, Bash, Docker with a running daemon, and Compose v2. Use a phony Make target and a Bash 3.2-compatible runner. Quote paths and use LF line endings. Run Python, Node, and all probes in containers. No local `.env`, seed, previously built images, agent, or API key is required. A cold run needs access to the image and package registries.
 
@@ -215,7 +215,11 @@ Compute the activity bounds once per call. Use the same inclusive start and excl
 
 **How the timers work.** A Bash supervisor watches each phase from outside the process groups it may need to stop. Start each phase's timer on entry. Unused time expires at the end of that phase. Individual probes and test commands never restart the phase timer. Include worker shutdown and the handoff to cleanup in the outgoing phase's budget. Start cleanup immediately on exit and set its deadline to 60 seconds after it starts. For example, if tests time out exactly 29 minutes into a 30-minute run, cleanup has until minute 30. This avoids a host dependency on GNU `timeout`.
 
+**Terminal input.** A redirected run passed while an interactive run stalled after `jobs.0001_initial`. On macOS the background Docker client received `SIGTTIN` when it tried to read the terminal. [Compose's `-T` option](https://docs.docker.com/reference/cli/docker/compose/run/) controls the container's pseudo-terminal. The client can still read standard input. The runner now opens `/dev/null` as stdin for all phases. This preserves job control for timeouts and leaves output visible. Extending the startup budget would only delay the failure.
+
 **Timeout messages.** Print the phase, elapsed time, phase limit, project name, and effective `TEST_TIMEOUT_MINUTES` value on every timeout, even when using the default. Suggest a larger override only for a slow pull or build. If all checks passed and only teardown times out, print the exact line `tests passed, cleanup timed out`. If there was an earlier failure, preserve it and add `cleanup timed out` on a separate line.
+
+**Timeout diagnostics.** Collect container states and the last 40 log lines per container from the affected test project during the existing five-second shutdown window. When available, `ps` can also flag a stopped host worker. Run the report in its own process group so a stuck Docker call can be terminated at the same deadline. In disposable copies we reproduced a stopped migration client, a test that exceeded its 120-second budget, and an unresponsive container status command. Each run preserved the timeout error and started cleanup with 60 seconds available.
 
 **If cleanup stalls.** Keep the failure output already captured. Skip any extra log collection that would delay teardown. Run `down --volumes --remove-orphans` for this project's name and test file. [Compose's shutdown timeout](https://docs.docker.com/reference/cli/docker/compose/down/) alone cannot bound a stalled Docker client. Send TERM to the local cleanup process group five seconds before its deadline and KILL any remaining processes at the deadline. Never wait on another Docker call after that. Print the exact recovery command with the same project and Compose settings. Stopping the client leaves resource removal unconfirmed. Never prune globally or target the development project.
 
@@ -248,6 +252,18 @@ Compute the activity bounds once per call. Use the same inclusive start and excl
 **Verification.** On Apple Silicon, the three foundation tests passed with Compose 2.40.3 and 5.8.1, including concurrent projects. PostgreSQL downtime produced HTTP 503 and recovery restored HTTP 200. An alternate development port worked. In a disposable project a marker row survived ordinary cleanup and restart. Explicitly confirmed cleanup removed that project's volume. A broken migration, an empty test suite, and an intentional assertion failure each failed the run and triggered cleanup.
 
 **Timing observations.** With the base images already downloaded, rebuilding the backend without the layer cache took 7.7 seconds. A cached rebuild took 0.6 seconds. These are single-machine observations for the backend image only. Full cold-run measurements are still pending.
+
+### Phase 2 — Job storage and status changes · 2026-12-21
+
+**Starting point.** All four checks in `scripts/verify-test.sh` passed from a fresh clone of Phase 1 at `8d10aca`. They covered a checkout without an `.env` file, a running development stack, cleanup after a deliberate failure, and a path containing spaces.
+
+**Implementation.** The [job functions](backend/jobs/services.py) implement Decisions 4 and 5. Both status policies share one transaction and lock the selected job before comparing `expected_status`. A stale value raises `StatusConflict` even if the target matches. A valid repeat leaves the timestamp and history alone. The HTTP mapping comes with the REST API.
+
+**Clock changes.** Each write shares one timestamp between the job and its event. If the clock moves backward, reuse the previous `updated_at`. This trades some time precision for consistent event ordering. The higher history ID breaks the tie.
+
+**Verification.** All 20 Django tests passed on PostgreSQL. In a disposable database the initial migration applied, reversed, and reapplied. Ten repeats of the competing write test each produced one new event and one conflict. PostgreSQL showed the four planned indexes and Django's default `job_id` index. Reading current statuses used one query for both 1 and 25 jobs, with and without filtering.
+
+**Still to verify.** Direct bulk inserts bypass the shared functions. The seed must check every job against its latest event. Measure the rendered API response's query count and run the seeded query plans in Decision 1.1 before making performance claims.
 
 ## Template for future decisions
 
