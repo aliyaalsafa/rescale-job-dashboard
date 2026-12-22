@@ -2,32 +2,30 @@
 
 This project will let people manage computational jobs in a dashboard and let an AI agent work with the same jobs through the Model Context Protocol (MCP).
 
-**Status** — The [design decisions](DECISIONS.md) and [read-only skill](skills/job-health-report/SKILL.md) are ready for review. The application, containers, Make targets, and live MCP connection still need implementation. The commands below describe the planned workflow.
+**Phase 1** — Django, PostgreSQL, the health endpoint, and isolated foundation tests are implemented. The [design decisions](DECISIONS.md) and [read-only skill](skills/job-health-report/SKILL.md) describe the planned application. Job operations, sample data, the dashboard, and the MCP server are still pending.
 
 **PostgreSQL is required** for jobs and their status history. Django and Django REST Framework will serve the React and TypeScript dashboard and the Python MCP server through the same REST API.
 
 ## Build, run, and test
 
-The clean-machine prerequisites are Make, Docker, Docker Compose v2, and Bash. Docker Compose will run PostgreSQL, so reviewers won't need a separate database installation.
+The clean-machine prerequisites are Make, Docker with a running engine, Docker Compose v2, and Bash. Docker runs Python and PostgreSQL. The first build downloads images and Python packages.
 
-On a fresh checkout, run these commands from the repository root. Tests clean up their own database. The last two commands start the development stack and populate its empty database for the dashboard and agent demo.
+Run these commands from the repository root. The test suite runs independently and cleans up its own database.
 
 ```bash
 make test
 make up
-make seed
 ```
 
-**Slow first download?** The planned command `make test TEST_TIMEOUT_MINUTES=60` raises the overall limit to 60 minutes. The extra time goes to image pulls, dependency installs, and Docker builds. [Startup, tests, and cleanup](#test-timeouts) keep their own shorter limits.
+Open [the health endpoint](http://127.0.0.1:8000/health/). Expect HTTP 200 and `{"status":"ok","database":"ok"}`. If Django cannot query PostgreSQL, it returns HTTP 503 without exposing connection details. The root URL has no page yet.
 
-| Task | Planned command | Expected behavior |
+**Slow first download?** Use `make test TEST_TIMEOUT_MINUTES=60` to raise the overall limit to 60 minutes. The extra time goes to image pulls, dependency installs, and Docker builds. [Startup, tests, and cleanup](#test-timeouts) keep their own shorter limits.
+
+| Task | Command | Behavior |
 | --- | --- | --- |
-| Run tests from a fresh checkout | `make test` | Run the [frontend, Django, and MCP checks](#automated-tests) in containers without a seed, agent, or API key. |
-| Build the images | `make build` | Build the backend, frontend, and MCP images. |
-| Start the stack | `make up` | Build as needed, apply migrations, check readiness, and print the local URLs. Leave seeding to `make seed`. |
-| Load sample jobs | `make seed` | Load the reference data into an empty database. Leave populated databases unchanged. |
-| Preview a reset | `make reseed` | Print the target database and the job and history counts that would be deleted. Exit without changing data. |
-| Replace all job data | `make reseed CONFIRM=1` | Print the deletion scope again, replace all jobs and history, and refresh timestamps relative to now. |
+| Run tests from a fresh checkout | `make test` | Run the [Phase 1 checks](#automated-tests) in containers without a seed, agent, or API key. |
+| Build the image | `make build` | Install the pinned Python dependencies and package the backend. |
+| Start the stack | `make up` | Build as needed, apply migrations, check readiness, and print the health URL. |
 | Stop the stack | `make stop` | Stop development containers. Keep the containers and database. |
 | Clean up | `make clean` | Remove development containers and networks. Keep the PostgreSQL volume. |
 | Delete the development database | `make clean CONFIRM=1` | Print the project and volume names, then also remove the development database volume and **all jobs and history**. |
@@ -40,17 +38,28 @@ Development database kept. To delete it, run make clean CONFIRM=1
 
 Run `make up` again to reconnect to the preserved database. Cleanup applies only to this development project. `make test` manages its own disposable project.
 
+### How Django starts
+
+1. The [development Compose file](docker-compose.yml) starts PostgreSQL and waits for an authenticated query to succeed.
+2. The one-time `migrate` service uses the backend image to run `python manage.py migrate --noinput`. This applies existing schema changes. An exit status of zero for this container means success. A failed migration blocks backend startup.
+3. Django's development server loads [settings](backend/config/settings.py) and [URL routes](backend/config/urls.py). The [health view](backend/config/health.py) executes `SELECT 1` through Django's database connection. The final startup check waits for the HTTP response before reporting success.
+
+Use `docker compose logs migrate backend` to diagnose startup. Inspect applied migrations with `docker compose exec backend python manage.py showmigrations`. Phase 1 includes Django's built-in auth and content type tables. The registered `jobs` app has no models yet.
+
+This is a local development setup. The database defaults and Django secret key are for local use only. On macOS, Docker Desktop may ask for access if the checkout is in Documents. The development stack needs to read the two source directories below.
+
 ### Local URLs and port overrides
 
-The planned defaults work without a `.env` file. If a port is busy, override just that host port. The services will listen on the same internal ports inside Docker.
+The defaults work without a `.env` file. If port 8000 is busy, run `make up BACKEND_PORT=8100` and open `http://127.0.0.1:8100/health/`. Internal ports stay fixed.
 
 | Service | Default local URL | Host port variable |
 | --- | --- | --- |
-| Dashboard | `http://127.0.0.1:5173/` | `FRONTEND_PORT` |
-| Django REST API | `http://127.0.0.1:8000/api/jobs/` | `BACKEND_PORT` |
-| MCP server | `http://127.0.0.1:8001/mcp` | `MCP_PORT` |
+| Django health check | `http://127.0.0.1:8000/health/` | `BACKEND_PORT` |
+| Dashboard (planned) | `http://127.0.0.1:5173/` | `FRONTEND_PORT` |
+| Job API (planned) | `http://127.0.0.1:8000/api/jobs/` | `BACKEND_PORT` |
+| MCP server (planned) | `http://127.0.0.1:8001/mcp` | `MCP_PORT` |
 
-This example changes all three ports for one startup.
+Once all three services are implemented, you can override all ports for one startup.
 
 ```bash
 make up FRONTEND_PORT=5174 BACKEND_PORT=8100 MCP_PORT=8101
@@ -62,7 +71,7 @@ The browser requests `/api/` on the dashboard's origin. [Vite forwards those req
 
 ### Development bind mounts
 
-These are the only planned [bind mounts](https://docs.docker.com/engine/storage/bind-mounts/) in `docker-compose.yml`. Each makes local edits visible to the container. All four are read-only from inside the running services.
+The Django services use the first two [bind mounts](https://docs.docker.com/engine/storage/bind-mounts/) in `docker-compose.yml`. The remaining two are planned. These mounts let the containers read local edits while keeping source files read-only inside Docker.
 
 | Service | Repository path | Container path |
 | --- | --- | --- |
@@ -87,6 +96,8 @@ The React dashboard will use TypeScript, Vite, plain CSS, and the browser's Fetc
 The dashboard can use any of the four statuses. The [MCP write policy](#write-permissions-and-safeguards) uses a separate route with stricter rules.
 
 ## Sample data and expected results
+
+**Planned commands.** After `make up`, use `make seed` to load an empty development database. A populated database will be left unchanged. Preview the target database and deletion counts with `make reseed`. Only `make reseed CONFIRM=1` will replace existing jobs and history.
 
 The default seed will use deterministic IDs, one UTC reference time, and Django's `bulk_create` in batches. Replacement and loading run in one transaction. Before committing, check every job against its latest status entry, with the higher history ID breaking timestamp ties. Missing history, mismatches, or incorrect totals roll back the load. After committing, run `VACUUM ANALYZE` on both tables. Print the reference time, expected and observed counts, recent failure IDs, and integrity results.
 
@@ -119,7 +130,7 @@ Open a fresh Codex session from the same directory. Type `$` and check that `job
 
 ### Connect the MCP server and run the report
 
-After [starting and seeding the development stack](#build-run-and-test), [register the MCP server in Codex](https://developers.openai.com/codex/mcp/) once for your user account. This example uses the planned default Streamable HTTP endpoint. If you [override `MCP_PORT`](#local-urls-and-port-overrides), use the port printed by `make up` in the registration URL.
+Once the MCP server and [sample loader](#sample-data-and-expected-results) are implemented, run `make up` and `make seed`. Then [register the MCP server in Codex](https://developers.openai.com/codex/mcp/) once for your user account. This example uses the planned default Streamable HTTP endpoint. If you [override `MCP_PORT`](#local-urls-and-port-overrides), use the port printed by `make up` in the registration URL.
 
 ```bash
 codex mcp add rescale_jobs --url http://127.0.0.1:8001/mcp
@@ -195,9 +206,11 @@ Django will use one shared function for both status routes. It locks the job and
 
 ### Automated tests
 
-**Planned command — `make test`.** Run from the repository root with Docker running. A cold run needs network access to pull images and dependencies. No `.env`, `make up`, `make seed`, host Python, Node, agent, or API key is needed. The commands in this section will become runnable when we implement the stack.
+Run `make test` from the repository root with Docker running. No `.env`, `make up`, `make seed`, host Python, Node, agent, or API key is needed.
 
-Each run will use `docker-compose.test.yml` with a unique, printed project name, its own PostgreSQL server, and no published host ports or development settings. Django will run its tests in a temporary database there. The live API and integration tests will share a separate database called `rescale_test` on that same server. This lets the MCP client observe committed changes made through REST. Missing tests, failed checks, and cleanup errors all result in a nonzero exit.
+The [test runner](scripts/test.sh) uses [a separate Compose file](docker-compose.test.yml) with a unique, printed project name, its own PostgreSQL server, and no published host ports or development settings. The API starts on `rescale_test`. Django creates a temporary `test_rescale_test` database on that server for its own tests. Missing tests, failed checks, and cleanup errors all result in a nonzero exit.
+
+**Phase 1 coverage.** The runner checks HTTP readiness, Django configuration, applied migrations, and whether any model changes lack migrations. The [three health tests](backend/config/tests.py) verify a real PostgreSQL query, a 503 response that omits database error details, and rejection of POST. The full MCP client suite is still pending.
 
 #### Test timeouts
 
@@ -205,18 +218,18 @@ Before the first Docker command, the runner reserves **60 seconds for cleanup** 
 
 | Phase | Time allowed |
 | --- | --- |
-| Pull and build | Most of the overall limit. Reserve time for the three phases below. Increasing `TEST_TIMEOUT_MINUTES` gives this phase more time. |
-| Start services | A separate short limit covers PostgreSQL readiness, migrations, a successful REST read, and MCP initialization and tool discovery. |
-| Run checks | One short timer starts when all services are healthy. The frontend, Django, and MCP checks share it. Fast downloads cannot extend it. |
+| Pull and build | 25 minutes by default. Increasing `TEST_TIMEOUT_MINUTES` gives this phase more time. |
+| Start services | 2 minutes for PostgreSQL readiness, migrations, and a successful HTTP read. MCP initialization will join this phase. |
+| Run checks | 2 minutes starting after readiness. All checks share this limit, including future frontend and MCP tests. |
 | Clean up | Start immediately on success, failure, timeout, or interruption. Allow 60 seconds from cleanup start, even on an early exit. Finish as soon as teardown completes. |
 
-Every timeout message will identify the test project, phase, elapsed time, phase limit, and active `TEST_TIMEOUT_MINUTES` value. A pull or build timeout will also show how to raise the limit for a slow connection.
+Each phase includes five seconds for stopping hung processes. `TEST_TIMEOUT_MINUTES` accepts whole minutes starting at 6. Every timeout message identifies the test project, phase, elapsed time, phase limit, and active `TEST_TIMEOUT_MINUTES` value.
 
 **If cleanup alone times out**, the runner will print `tests passed, cleanup timed out` and exit nonzero. If an earlier stage failed, it will preserve that error and report `cleanup timed out` separately. The runner will stop the local cleanup process at the deadline.
 
 The test project's containers, network, or volumes may remain. Once Docker responds again, run the exact `docker compose` recovery command printed by the runner from the repository root. Check that it names the failed run's unique test project and `docker-compose.test.yml`. Use the [project label checks](#verify-the-test-runner) to confirm removal. Leave the development stack running.
 
-#### What runs in `make test`
+#### Planned additions to `make test`
 
 | Planned location | Checks |
 | --- | --- |
@@ -245,7 +258,7 @@ Check the types and values on the actual tool responses used by the [skill](skil
 
 ### Verify the test runner
 
-**Optional developer check, planned for implementation.** Run `bash scripts/verify-test.sh` from the repository root. One short script will cover only the four checks below, with a comment explaining each step. It will use Git to clone the local commit into a temporary directory and discard its copies afterward. It will never edit your checkout or reset development data. Git and this script are outside the reviewer's `make test` path.
+**Optional developer check.** Run `bash scripts/verify-test.sh` from the repository root after committing the changes you want to check. The [script](scripts/verify-test.sh) uses Git to clone the local commit into temporary directories and discards its copies afterward. It checks each run for leftover containers, networks, and volumes. Git and this script are outside the reviewer's `make test` path.
 
 For the coexistence check, have the development stack running in your original checkout. Start it with `make up` if needed. Leave it idle so the before and after comparison is meaningful. The verifier will only read from this stack.
 
@@ -262,7 +275,7 @@ git clone --no-local . "$work/clean"
 test ! -e "$work/clean/.env" && make -C "$work/clean" test
 ```
 
-**2. Development running at the same time.** Note the running container IDs and the first job's ID, status, and update time in the dashboard, or confirm the list is empty. Run the suite in the original checkout, then refresh the dashboard. Expect the same running containers and job data. The verifier will compare the IDs and read the same data through REST.
+**2. Development running at the same time.** Check the running container IDs and open the health endpoint before and after running the suite in the original checkout. Expect the same IDs and a healthy response both times.
 
 ```bash
 docker compose ps --status running -q
@@ -270,7 +283,7 @@ make test
 docker compose ps --status running -q
 ```
 
-**3. Cleanup after a failing test.** Only in `$work/clean/tests/integration/`, change a passing assertion in a live MCP test to fail with the message `intentional cleanup check` after it connects. Run the command below. Require a nonzero exit **and** that specific failure in the test output. A build or startup failure does not count.
+**3. Cleanup after a failing test.** In the temporary clone only, insert `self.fail("intentional cleanup check")` inside a test method in `$work/clean/backend/config/tests.py`. Require a nonzero exit **and** that specific failure in the test output. A build or startup failure does not count.
 
 ```bash
 make -C "$work/clean" test
@@ -323,6 +336,6 @@ Total time and accessible session transcript or recording links are pending.
 
 ## Remaining work
 
-Implement the services, Docker setup, Make targets, automated tests, and sample loader. Verify the clean checkout workflow, the dashboard, and the installed skill with a live agent. Measure cold-run timings before finalizing timeouts. The larger scale run is optional.
+Next, add job models, indexes, and transactional status changes. Then implement the REST API, sample loader, MCP server, dashboard, and their tests. Verify the complete clean checkout workflow and installed skill with a live agent. Measure full-stack cold runs before finalizing timeouts. The larger scale run is optional.
 
 See [DECISIONS.md](DECISIONS.md) for design choices and alternatives.

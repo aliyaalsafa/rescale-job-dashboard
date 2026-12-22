@@ -1,0 +1,55 @@
+name: rescale
+
+# Development defaults only. PostgreSQL is reachable on the Compose network.
+x-database: &database
+  POSTGRES_DB: ${POSTGRES_DB:-rescale}
+  POSTGRES_USER: ${POSTGRES_USER:-rescale}
+  POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-rescale-local}
+
+x-django: &django
+  image: ${COMPOSE_PROJECT_NAME}-backend
+  environment:
+    <<: *database
+    DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY:-rescale-local-development-only}
+  volumes:
+    - ./backend/config:/app/config:ro
+    - ./backend/jobs:/app/jobs:ro
+
+services:
+  db:
+    image: postgres:17.12-bookworm
+    environment: *database
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      # Use TCP and authenticate, just as Django will. The temporary server
+      # used by PostgreSQL during initialization only accepts local sockets.
+      test:
+        - CMD-SHELL
+        - >-
+          PGPASSWORD="$$POSTGRES_PASSWORD" psql -h 127.0.0.1
+          -U "$$POSTGRES_USER" -d "$$POSTGRES_DB" -c 'SELECT 1'
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
+  # Use the backend image once per startup, outside the auto-reloading server.
+  migrate:
+    <<: *django
+    pull_policy: never
+    command: ["python", "manage.py", "migrate", "--noinput"]
+    depends_on:
+      db:
+        condition: service_healthy
+
+  backend:
+    <<: *django
+    build: ./backend
+    ports:
+      - "127.0.0.1:${BACKEND_PORT:-8000}:8000"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+volumes:
+  pgdata:

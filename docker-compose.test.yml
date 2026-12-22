@@ -1,0 +1,32 @@
+# Standalone on purpose. No host ports, bind mounts, or dev credentials.
+x-database: &database
+  POSTGRES_DB: rescale_test
+  POSTGRES_USER: rescale_test
+  POSTGRES_PASSWORD: isolated-test-only
+
+services:
+  db:
+    image: postgres:17.12-bookworm
+    environment: *database
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          PGPASSWORD="$$POSTGRES_PASSWORD" psql -h 127.0.0.1
+          -U rescale_test -d rescale_test -c 'SELECT 1'
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
+  backend:
+    build: ./backend
+    environment: *database
+    command: ["python", "manage.py", "runserver", "0.0.0.0:8000", "--noreload"]
+    depends_on:
+      db:
+        condition: service_healthy
+
+volumes:
+  pgdata:

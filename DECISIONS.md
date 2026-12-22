@@ -192,7 +192,7 @@ Compute the activity bounds once per call. Use the same inclusive start and excl
 
 ### Decision 9 — A self-contained `make test` run · 2026-12-21
 
-**Status.** Design approved. Implement the runner, tests, lockfile, and verification script with the stack. The time budget below is a proposal to check on a cold build.
+**Status.** Phase 1 implements the isolated runner, Django health tests, and four developer verification scenarios. The frontend, jobs, and MCP checks in the run order below remain planned. The [current timeout budgets](README.md#test-timeouts) are provisional until we measure the full stack.
 
 **Entry point.** A fresh checkout needs only Make, Bash, Docker with a running daemon, and Compose v2. Use a phony Make target and a Bash 3.2-compatible runner. Quote paths and use LF line endings. Run Python, Node, and all probes in containers. No local `.env`, seed, previously built images, agent, or API key is required. A cold run needs access to the image and package registries.
 
@@ -225,7 +225,7 @@ Compute the activity bounds once per call. Use the same inclusive start and excl
 
 ### Decision 10 — Service directories and the development stack · 2026-12-21
 
-**Status.** Design approved. The Dockerfiles, Compose files, and Make targets are still to be implemented.
+**Status.** Phase 1 implements the backend image, development and test Compose files, and `make build`, `up`, `test`, `stop`, and `clean`. The frontend, MCP service, and seed commands remain planned.
 
 **Repository.** Keep `backend/`, `frontend/`, and `mcp_server/` separate. Each owns its Dockerfile, dependency files, and service tests. Keep the live client tests in `tests/integration/`, the runner and optional verification script in `scripts/`, and both Compose files and the Makefile at the root. Use the official PostgreSQL image. A shared Python image would save a Dockerfile but install Django and its database dependencies in the MCP service. MCP needs only the REST connection to Django.
 
@@ -238,6 +238,16 @@ Compute the activity bounds once per call. Use the same inclusive start and excl
 **Cleanup.** `make stop` stops the development containers. `make clean` removes the development containers and networks while retaining the named PostgreSQL volume. On success, print exactly the [one-line reminder](README.md#build-run-and-test) that the database was kept and how to remove it. Deleting the volume by default risks losing manual entries and the sample dataset. Only `make clean CONFIRM=1` may remove it, after printing the target development project and volume. Never prune globally or touch a test project. Decision 9 still removes each test project's disposable data automatically.
 
 **Planned verification.** Check the resolved development mounts against the README and confirm all three services load their installed dependencies. Start with custom host ports, verify the dashboard can fetch jobs through the proxy, and connect an MCP client at the printed URL. In a disposable development project, create a job, clean, check the reminder, restart, and confirm the job and its history survived. Verify confirmed removal separately in that disposable project.
+
+### Phase 1 — Docker and Django foundation · 2026-12-21
+
+**Scope.** Use Python 3.13.18, Django 5.2.20 LTS, Django REST Framework 3.18.3, Psycopg 3.3.10, and PostgreSQL 17.12. The slim Python image installs binary wheels under `/opt/venv`. This avoids a compiler toolchain in the runtime image. The server runs as an unprivileged user. The local defaults are intended for development only.
+
+**Startup.** The one-time migration service shares the backend image. Manual migrations are easy to miss, and tying them to Django's reload cycle would repeat work on edits. A PostgreSQL health check runs an authenticated query before migrations. Django then serves `GET /health/` through DRF. This view checks the application's own connection. A separate `migrate --check` in the test suite catches unapplied schema changes that `SELECT 1` alone cannot detect.
+
+**Verification.** On Apple Silicon, the three foundation tests passed with Compose 2.40.3 and 5.8.1, including concurrent projects. PostgreSQL downtime produced HTTP 503 and recovery restored HTTP 200. An alternate development port worked. In a disposable project a marker row survived ordinary cleanup and restart. Explicitly confirmed cleanup removed that project's volume. A broken migration, an empty test suite, and an intentional assertion failure each failed the run and triggered cleanup.
+
+**Timing observations.** With the base images already downloaded, rebuilding the backend without the layer cache took 7.7 seconds. A cached rebuild took 0.6 seconds. These are single-machine observations for the backend image only. Full cold-run measurements are still pending.
 
 ## Template for future decisions
 

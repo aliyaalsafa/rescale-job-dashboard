@@ -1,0 +1,8 @@
+Django==5.2.20
+djangorestframework==3.18.3
+# The binary extra provides libpq without installing compilers in the image.
+psycopg[binary]==3.3.10
+
+# Django's dependencies on Linux.
+asgiref==3.14.0
+sqlparse==0.6.1
