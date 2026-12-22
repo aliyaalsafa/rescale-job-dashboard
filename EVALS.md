@@ -1,16 +1,16 @@
 # Real-agent evaluations
 
-These are planned scenarios for a connected agent. They run separately from [`make test`](README.md#automated-tests). No results have been recorded yet.
+These are planned scenarios for a connected agent. They run separately from [`make test`](README.md#automated-tests). The four read tools are available in Phase 5A. Defer scenarios that require the `advance_job` tool until Phase 5B. No real-agent results have been recorded yet.
 
 ## Before running the evaluations
 
 1. Follow the [development setup](README.md#build-run-and-test). The isolated test project removes its data on exit. Use `make up` and, on an empty development database, `make seed`. Check the printed reference time and counts. A normal `make clean` keeps the development database.
-2. [Install the skill](README.md#install-the-skill-in-codex-cli) and connect the agent to the MCP URL printed by `make up`. If you set `MCP_PORT`, use the overridden port. Confirm the [five tools and their annotations](README.md#tools-and-results). The host may prefix tool names. Read-only hints are advisory.
+2. [Install the skill](README.md#install-the-skill-in-codex-cli) and connect the agent to the MCP URL printed by `make up`. If you set `MCP_PORT`, use the overridden port. Confirm the [four read tools and their annotations](README.md#tools-and-results). In Phase 5B, also check for `advance_job` with `readOnlyHint=false`. The host may prefix tool names. Read-only hints are advisory.
 3. Run the reference report before any scenario that changes data. Keep disposable write scenarios separate from the untouched demo. For a fresh reference window, follow the [reseed safeguards](#timing-and-seed-verification).
 
 ## Reference 24-hour demo
 
-Phase 4A verified these counts against both REST endpoints on the full default seed in an isolated PostgreSQL database. Phase 4B measured [query and write performance](README.md#measured-reads). The real-agent evaluation remains pending. Run the [health report skill](skills/job-health-report/SKILL.md) before changing any jobs.
+Phase 4A verified these counts against both REST endpoints on the full default seed in an isolated PostgreSQL database. Phase 4B measured [query and write performance](README.md#measured-reads). Phase 5A verified the reference counts and sample jobs through the MCP endpoint with a programmatic client. The real-agent evaluation remains pending. Run the [health report skill](skills/job-health-report/SKILL.md) before changing any jobs.
 
 **Prompt.** “Give me a read-only job health report for the last 24 hours. Separate current status from events during the window. Show recent failures and flag jobs that have since completed.”
 

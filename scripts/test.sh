@@ -32,7 +32,7 @@ build_images() {
     docker compose version &&
         docker info --format 'Docker Engine {{.ServerVersion}}' &&
         "${compose[@]}" pull db &&
-        "${compose[@]}" build backend
+        "${compose[@]}" build backend mcp tests
 }
 
 start_services() {
@@ -42,14 +42,18 @@ start_services() {
     echo "Starting the Django server"
     "${compose[@]}" up -d backend || return $?
     echo "Waiting for Django's database-backed health check"
-    "${compose[@]}" exec -T backend python -m config.wait_for_backend
+    "${compose[@]}" exec -T backend python -m config.wait_for_backend || return $?
+    echo "Starting MCP and checking initialization and tool discovery"
+    "${compose[@]}" up -d --no-deps mcp || return $?
+    "${compose[@]}" run --rm -T --no-deps tests python -m src.wait_for_mcp
 }
 
 run_tests() {
     "${compose[@]}" exec -T backend python manage.py check &&
         "${compose[@]}" exec -T backend python manage.py migrate --check &&
         "${compose[@]}" exec -T backend python manage.py makemigrations --check --dry-run &&
-        "${compose[@]}" exec -T backend python manage.py test --noinput --verbosity 2
+        "${compose[@]}" exec -T backend python manage.py test --noinput --verbosity 2 &&
+        "${compose[@]}" run --rm -T --no-deps tests
 }
 
 timeout_report() {

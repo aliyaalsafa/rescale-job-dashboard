@@ -28,5 +28,19 @@ services:
       db:
         condition: service_healthy
 
+  # The client uses the private Compose network. No host ports or credentials.
+  mcp:
+    build:
+      context: .
+      dockerfile: mcp_server/Dockerfile
+    depends_on:
+      - backend
+
+  tests:
+    build:
+      context: .
+      dockerfile: mcp_server/Dockerfile
+      target: tests
+
 volumes:
   pgdata:

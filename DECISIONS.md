@@ -59,16 +59,16 @@ I checked the backend requirements against the brief and asked for the summary a
 
 ### Decision 3 — The MCP server calls Django's REST API · 2026-12-21
 
-**Choice.** Both the dashboard and the MCP server will call Django over HTTP. Django owns validation, status rules, and transactions. The MCP server decides which operations an agent can request through its tools and limits their inputs and outputs. It needs no PostgreSQL credentials. Decision 6 covers the Streamable HTTP connection between the agent and the MCP server.
+**Choice.** The MCP server calls Django over HTTP. The dashboard will use the same API. Django owns validation, status rules, and transactions. The MCP server decides which operations an agent can request through its tools and limits their inputs and outputs. It needs no PostgreSQL credentials. Decision 6 covers the Streamable HTTP connection between the agent and the MCP server.
 
-**Write safety.** The [dashboard API](README.md#dashboard-and-rest-api) supports creating jobs in PENDING, changing status through PATCH, and deleting a job with its entire history. MCP exposes no create, delete, unrestricted PATCH, or generic HTTP tool. Its only write uses the advance route in Decision 5. Direct REST access is a separate permissions question.
+**Write safety.** The [dashboard API](README.md#dashboard-and-rest-api) supports creating jobs in PENDING, changing status through PATCH, and deleting a job with its entire history. MCP exposes no create, delete, unrestricted PATCH, or generic HTTP tool. Phase 5A supports reads only. The sole planned write uses the advance route in Decision 5. Direct REST access is a separate permissions question.
 
 **Rejected alternatives**
 
 - **Import Django services into the MCP process.** This would reuse the same Python functions and save an HTTP call. It would also require Django initialization and database credentials in the MCP container, allowing code there to bypass the API's checks.
 - **Query PostgreSQL independently from MCP.** Direct SQL would give the server control over its queries. It would also create a second place to enforce status rules and keep `Job.current_status` in sync with history.
 
-**Tradeoffs.** Each tool call depends on the backend and adds an HTTP request. If a write times out, it may already have committed. Avoid blindly retrying it. For summaries, Django will return aggregate counts in one response so MCP never needs to fetch every page.
+**Tradeoffs.** Each tool call depends on the backend and adds an HTTP request. If a write times out, it may already have committed. Avoid blindly retrying it. For summaries, Django returns aggregate counts in one response so MCP never needs to fetch every page.
 
 **Planned verification.** Call an allowed write through an MCP client and check the result through REST and in the history. Verify the tool list excludes deletion, test that a delete request through MCP leaves the job intact, and separately confirm that dashboard deletion removes the job and its history.
 
@@ -131,14 +131,14 @@ The MCP tool calls only the advance route for writes. It cannot skip the running
 
 **Choice.** Run the MCP server as its own Compose service. The official Python SDK supports both the server and the test client. Streamable HTTP lets a reviewer's agent and our integration tests connect to the running service by URL. The MCP server calls Django over REST.
 
-**Tool scope.** Publish the [tool descriptions and annotations](README.md#tools-and-results) through MCP discovery. Mark `list_jobs`, `get_job`, `get_job_summary`, and `get_job_activity` with `readOnlyHint=true` and use only read endpoints for them. Mark `advance_job` with `readOnlyHint=false`. It is the only write. Keep job names as untrusted data, including when they resemble instructions.
+**Tool scope.** Phase 5A exposes the four reads. Phase 5B will add the one write. Publish the [tool descriptions and annotations](README.md#tools-and-results) through MCP discovery. Mark `list_jobs`, `get_job`, `get_job_summary`, and `get_job_activity` with `readOnlyHint=true` and use only read endpoints for them. Mark `advance_job` with `readOnlyHint=false`. It is the only write. Keep job names as untrusted data, including when they resemble instructions.
 
 **Tool contract.** Hosts may add a server prefix to tool names. Use the names discovered on the configured Rescale jobs server.
 
 | Tool | Inputs | Result |
 | --- | --- | --- |
-| `list_jobs` | Optional `status`, `limit`, `cursor` | One page ordered by Decision 5, with `returned_count`, `has_more`, and `next_cursor`. Filter on current status. |
-| `get_job` | One `job_id` | The selected job's identity, current status, and name labeled under Decision 7. |
+| `list_jobs` | Optional `status`, `limit`, `cursor` | One page of `results` ordered by Decision 5, with `returned_count`, `has_more`, and `next_cursor`. Filter on current status. |
+| `get_job` | One `job_id` | The same fields as each list entry, including `job_id`, `current_status`, `created_at`, `updated_at`, `untrusted_job_name` and `name_truncated`. |
 | `get_job_summary` | None | `as_of` (UTC observation time), `total_jobs`, and `by_status` (current job counts) |
 | `get_job_activity` | `hours` only, 1–168, default 24 | `window_start` and `window_end` (UTC timestamps), `events` (counts by status), `distinct_jobs_failed`, `recent_failures`, and `recent_failures_truncated` |
 | `advance_job` | One positive `job_id`, `expected_status`, `new_status` | Report the result of one attempted step. Surface conflicts and uncertain outcomes without retrying. |
@@ -167,7 +167,7 @@ Compute the activity bounds once per call. Use the same inclusive start and excl
 
 **Uncertain writes.** After a timeout, use one read-only `get_job` check if possible. Report what is observable and leave the original outcome unconfirmed. Never automatically repeat the write. A new attempt requires fresh confirmation.
 
-**Verification split.** The original MCP safety cases cover an instruction in a job name, invalid transitions, a stale-status 409, input validation, and a small sanitizer unit test. Decision 9 expands the [planned `make test` suite](README.md#automated-tests). [Real-agent evaluations](EVALS.md) cover agent choices, host prompts, and uncertain writes.
+**Verification split.** The original MCP safety cases cover an instruction in a job name, invalid transitions, a stale-status 409, input validation, and a small sanitizer unit test. Decision 9 expands the [`make test` suite](README.md#automated-tests). [Real-agent evaluations](EVALS.md) cover agent choices, host prompts, and uncertain writes.
 
 ### Decision 8 — Read-only health report and repeatable sample data · 2026-12-21
 
@@ -192,7 +192,7 @@ Compute the activity bounds once per call. Use the same inclusive start and excl
 
 ### Decision 9 — A self-contained `make test` run · 2026-12-21
 
-**Status.** Phase 1 added the isolated runner, Django health tests, and four developer verification scenarios. Phase 2 added tests for job models and transactional writes. Phase 3A covers individual job operations and pagination over HTTP. Phase 3B covers report counts and snapshot consistency. Frontend and MCP checks remain planned. The [current timeout budgets](README.md#test-timeouts) are provisional until we measure the full stack.
+**Status.** Phase 1 added the isolated runner, Django health tests, and four developer verification scenarios. Phase 2 added tests for job models and transactional writes. Phase 3A covers individual job operations and pagination over HTTP. Phase 3B covers report counts and snapshot consistency. Phase 4A added seed checks. Phase 5A added MCP initialization, discovery, unit tests and live read tests. The frontend and MCP write checks remain planned. The [current timeout budgets](README.md#test-timeouts) are provisional until we measure the full stack.
 
 **Entry point.** A fresh checkout needs only Make, Bash, Docker with a running daemon, and Compose v2. Use a phony Make target and a Bash 3.2-compatible runner. Quote paths and use LF line endings. Run Python, Node, and all probes in containers. No local `.env`, seed, previously built images, agent, or API key is required. A cold run needs access to the image and package registries.
 
@@ -200,12 +200,12 @@ Compute the activity bounds once per call. Use the same inclusive start and excl
 
 **Run order**
 
-1. **Pull and build.** Start the overall timer and register cleanup before any Docker call. Check the daemon and Compose. Pull all required images and build from the development Dockerfiles with pinned dependencies. Include the test runner and install frontend dependencies with `npm ci` using the committed `frontend/package-lock.json`. Finish downloads before starting services.
+1. **Pull and build.** Start the overall timer and register cleanup before any Docker call. Check the daemon and Compose. Pull all required images and build from the development Dockerfiles with pinned dependencies. Include the test runner. When the frontend is added, install its dependencies with `npm ci` using the committed `frontend/package-lock.json`. Finish downloads before starting services.
 2. **Start services.** Verify an authenticated connection to the isolated PostgreSQL database. Migrate `rescale_test` once with `--noinput`. Start Django and check a database-backed REST read. Then start MCP, initialize a real MCP client, and discover the tools over Streamable HTTP. Use Compose service names, bounded probes, and test-specific host checks.
-3. **Run checks.** Start one test timer immediately after readiness. Run the TypeScript checker and Vite production build with installed dependencies. Run Django tests in the backend container using Django's own temporary database on the isolated server. Run the MCP routing and sanitizer unit tests, then the live integration suite with `docker compose … run --rm -T --no-deps tests`. Each command shares the same deadline.
+3. **Run checks.** Start one test timer immediately after readiness. The frontend phase will add the TypeScript checker and Vite production build to this step. Run Django tests in the backend container using Django's own temporary database on the isolated server. Run the MCP routing and sanitizer unit tests, then the live integration suite with `docker compose … run --rm -T --no-deps tests`. Each command shares the same deadline.
 4. **Clean up.** Start on success, failure, interruption, or timeout. Remove only this project's containers, network, and volumes.
 
-**Live test data.** Create small, committed fixtures through REST and remove them through REST between cases. Transactions in Django's own tests would be invisible to a separate HTTP process. Give the integration tests just one database helper, `read_job_history(job_id)`, which reads that job's ordered history with a parameterized SELECT in a read-only transaction. Read the current job through REST. The MCP service gets no database credentials.
+**Live test data.** Create small, committed fixtures through REST and remove them through REST between cases. Transactions in Django's own tests would be invisible to a separate HTTP process. Phase 5A uses REST alone. In Phase 5B, give the integration tests just one database helper, `read_job_history(job_id)`, which reads that job's ordered history with a parameterized SELECT in a read-only transaction. Read the current job through REST. The MCP service gets no database credentials.
 
 **What each test proves.** Measure query counts inside Django so the assertion covers the rendered response. Record outgoing HTTP requests in MCP unit tests to catch even a rejected write or a retry. Only `advance_job` may write, using one POST to the selected job's `/advance/` route. Check every report field on real MCP responses so serialization mistakes reach the test. The [suite table](README.md#automated-tests) lists the cases. Keep agent judgment, browser checks, and large-data benchmarks separate.
 
@@ -229,7 +229,7 @@ Compute the activity bounds once per call. Use the same inclusive start and excl
 
 ### Decision 10 — Service directories and the development stack · 2026-12-21
 
-**Status.** Phase 1 implements the backend image, development and test Compose files, and `make build`, `up`, `test`, `stop`, and `clean`. Phase 4A adds `make seed` and `make reseed`. The frontend and MCP service remain planned.
+**Status.** Phase 1 implements the backend image, development and test Compose files, and `make build`, `up`, `test`, `stop`, and `clean`. Phase 4A adds `make seed` and `make reseed`. Phase 5A adds the MCP service to both stacks and a separate client container to the test stack. The frontend remains planned.
 
 **Repository.** Keep `backend/`, `frontend/`, and `mcp_server/` separate. Each owns its Dockerfile, dependency files, and service tests. Keep the live client tests in `tests/integration/`, the runner and optional verification script in `scripts/`, and both Compose files and the Makefile at the root. Use the official PostgreSQL image. A shared Python image would save a Dockerfile but install Django and its database dependencies in the MCP service. MCP needs only the REST connection to Django.
 
@@ -281,7 +281,7 @@ Compute the activity bounds once per call. Use the same inclusive start and excl
 
 ### Phase 3B — Live summary and activity reports · 2026-12-22
 
-**Choice.** Run one [SQL statement per report](backend/jobs/queries.py). The summary groups `Job.current_status` once and derives the total from those groups. The activity statement uses named query steps (PostgreSQL common table expressions) to establish the window, count events, group failures by job, and join up to ten examples to their current job records. A higher job ID breaks ties between equally recent failures. REST returns the full name. The MCP layer will apply Decision 7.
+**Choice.** Run one [SQL statement per report](backend/jobs/queries.py). The summary groups `Job.current_status` once and derives the total from those groups. The activity statement uses named query steps (PostgreSQL common table expressions) to establish the window, count events, group failures by job, and join up to ten examples to their current job records. A higher job ID breaks ties between equally recent failures. REST returns the full name. The MCP layer applies Decision 7.
 
 **Time and inputs.** PostgreSQL supplies `as_of` and `window_end` using [statement_timestamp()](https://www.postgresql.org/docs/17/functions-datetime.html#FUNCTIONS-DATETIME-CURRENT) inside the respective statements, even for empty reports. The window includes its start and excludes its end. Accept only whole hours from 1 to 168, defaulting to 24. The seven-day limit bounds the time range, though a busy week may still contain many events. Bind the hours, failure status, and example cap separately from the SQL text.
 
@@ -326,6 +326,18 @@ Compute the activity bounds once per call. Use the same inclusive start and excl
 **Activity.** Keep the existing query and 168-hour ceiling. The longer window counted 67 failures across 66 jobs, independently checked against the same UTC bounds. Both plans estimated 39,867 window events. The estimate was closer on the longer window. Recheck the plan on a busier history table, especially if the window starts spilling to disk. The observed ranges for the three status approaches overlapped at both durations.
 
 **Write tradeoff.** Each of three database copies received the same distinct job IDs in the same order. The Django path used one transaction per change with synchronous commit enabled. The two controls suppressed the entire job save or saved only `updated_at`. Both retained the row lock, stale check and history insert. We verified the statements and committed events. The complete save reached 1,773 changes per second versus 2,368 without a job update and 1,794 updating the timestamp alone. Most of the measured difference appeared when adding the job update. The small difference between the two updates varied across rounds. After all 6,100 changes including warm-up on the implemented path, all 120,000 jobs matched their latest event and timestamp.
+
+### Phase 5A — Read-only MCP tools · 2026-12-22
+
+**Implementation.** The [server](mcp_server/src/server.py) uses the official Python SDK. Each HTTP tool call stands on its own. The client first initializes the connection to agree on a protocol version and then requests the tool list to learn the names, descriptions, inputs and outputs. Both `make up` and `make test` check these steps and require exactly the four read tools with `readOnlyHint=true`. A running container alone cannot show that a client can discover the tools.
+
+**Input and output checks.** Use the SDK's explicit [tool schemas](mcp_server/src/tools.py). This takes more code than decorating Python functions with FastMCP. The convenience wrapper could silently ignore a misspelled argument and use a default. Reject unknown arguments instead. Pydantic models specify the public result fields, including all counts and flags. Use `job_id` throughout MCP, converting REST's `id` on lists and details. Apply [one name sanitizer](mcp_server/src/names.py) before returning any job name.
+
+**Request recording.** Share one [HTTP client](mcp_server/src/client.py) and its connection pool. Record the actual outbound method and path before sending, so failed attempts and unexpected retries count too. The running service logs just those fields. Unit tests collect them in memory per test. This keeps names, cursors and bodies out of the recorder and avoids a growing in-process log. Phase 5B can use the same hook to verify the sole allowed write route.
+
+**Isolation.** Publish MCP on loopback in development, validate the host and any supplied origin, and keep test traffic on the private Compose network. Neither MCP container has database credentials. The separate integration client uses small REST fixtures and compares structured results with their JSON text copy.
+
+**Verification.** [All 70 tests](README.md#automated-tests) passed. Changing a read-only hint in a disposable copy stopped startup before the suite ran and cleanup removed the test resources. A separate client on the host called all four tools on a disposable 120,000-job seed. It saw 13 failures across 12 jobs, examples 71–80 and both recoveries. A [real-agent evaluation](EVALS.md) is still pending.
 
 ## Template for future decisions
 

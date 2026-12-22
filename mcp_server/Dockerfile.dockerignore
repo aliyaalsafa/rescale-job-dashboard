@@ -1,0 +1,6 @@
+# The server and the isolated client tests share this build file.
+**
+!mcp_server/requirements.txt
+!mcp_server/src/**/*.py
+!mcp_server/tests/**/*.py
+!tests/integration/**/*.py
