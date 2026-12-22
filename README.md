@@ -415,6 +415,8 @@ Remove only the disposable project and its database with `make clean COMPOSE_PRO
 
 ### Verify the test runner
 
+**Verified on commit `b10c638`.** All four scenarios below passed with Docker's existing image cache. A separate clean checkout also passed `make up` and `make seed`. The Vite proxy returned 25 jobs on page one and 1,210 failed jobs in the summary. See the [verification record](DECISIONS.md#phase-6-verification--2026-12-22).
+
 **Optional developer check.** Run `bash scripts/verify-test.sh` from the repository root after committing the changes you want to check. The [script](scripts/verify-test.sh) uses Git to clone the local commit into temporary directories and discards its copies afterward. It checks each run for leftover containers, networks, and volumes. Git and this script are outside the reviewer's `make test` path.
 
 For the coexistence check, have the development stack running in your original checkout. Start it with `make up` if needed. Leave it idle so the before and after comparison is meaningful. The verifier will only read from this stack.
@@ -539,6 +541,6 @@ Total time and accessible session transcript or recording links are pending.
 
 ## Remaining work
 
-Verify the complete clean checkout workflow and installed skill with a live agent. Measure full-stack cold runs before finalizing timeouts.
+Verify the installed skill with a live agent and record the [evaluation results](EVALS.md). Measure a full run with an empty Docker cache before finalizing timeouts.
 
 See [DECISIONS.md](DECISIONS.md) for design choices and alternatives.

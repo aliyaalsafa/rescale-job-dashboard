@@ -373,6 +373,14 @@ Compute the activity bounds once per call. Use the same inclusive start and excl
 
 **Phase 6 review.** I chose a table with clickable status counts, a manual refresh button and a status dialog with an explicit Save action. I ran the dashboard locally and approved Phases 6A and 6B together. The pre-commit run passed the TypeScript check, production build and all 85 tests. Docker already had images available, so this run leaves the cold-start budget provisional.
 
+### Phase 6 verification · 2026-12-22
+
+The [four verification scenarios](README.md#verify-the-test-runner) passed on `b10c638`. All 85 tests passed in a fresh clone without `.env`, alongside the running development stack and in a clone whose path contained spaces. The development container IDs stayed the same. Django health, MCP discovery and the Vite proxy passed before and after the run.
+
+In another run, a test inserted only in the temporary clone raised the expected `AssertionError`. The runner returned a nonzero exit and finished cleanup. None of the four isolated projects left containers, networks or volumes behind.
+
+A separate checkout started all services with `make up` on Docker-assigned host ports. In its empty database, `make seed` verified 120,000 jobs and 358,806 history entries, with no missing history, status mismatches or timestamp mismatches. Through the Vite proxy, the first page had 25 rows and the Failed filter started with jobs #73 and #74. The seed and browser checks remain separate from `make test`.
+
 ## Template for future decisions
 
 Use the following template for each decision.
