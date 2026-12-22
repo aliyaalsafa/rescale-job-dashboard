@@ -20,11 +20,11 @@ I checked the backend requirements against the brief and asked for the summary a
 
 **Tradeoff.** Django is new to me. Its Python syntax can hide database calls, especially when formatting a list of jobs. I want to be able to trace a request from the API to the SQL it runs.
 
-**Planned verification.** Check that the list returns each job once with its latest status. Compare the number of database queries for one job and a full page. Decision 1.1 covers how to check the work PostgreSQL does within each query.
+**Verification.** The pagination tests cover tied creation times and verify one query for both one job and a full page. Decision 1.1 covers the work PostgreSQL does within each query.
 
 ### Decision 1.1 — Store `Job.current_status` and keep the full history · 2026-12-21
 
-**Status.** Implemented in Phase 2. Query plans on seeded data are still pending.
+**Status.** Implemented in Phase 2 and retained after the [Phase 4B measurements](README.md#measured-reads).
 
 **Choice.** Keep every status change in `JobStatus`. Store a copy of the latest status on `Job` so the dashboard can filter jobs directly and the MCP server can count current statuses without reading the history. Use the history for questions about events during a time window.
 
@@ -35,7 +35,7 @@ I checked the backend requirements against the brief and asked for the summary a
 
 **Consistency and cost.** The stored value must match the latest history entry. Create a job and its initial `PENDING` entry in one transaction. For changes, use one shared write path that locks the job, appends the history entry, and updates the job in the same transaction. This adds work to writes. An exact global count still has to examine all jobs unless we maintain separate totals.
 
-**Before finalizing.** Run `EXPLAIN (ANALYZE, BUFFERS)` on representative seeded PostgreSQL data for an ordinary page, a status-filtered page, counts by current status, and a 24-hour event report. Record the dataset size, rows scanned, execution time, and buffer reads. Compare the main queries with the history-based alternatives. Test rollback and concurrent changes, then verify the stored status against the latest history entry. A small demo seed alone cannot establish performance at five million jobs.
+**Decision after measurement.** Keep the stored field. On the 120,000-job seed the live summary took 9.600 ms in PostgreSQL, compared with 37.227 ms for `DISTINCT ON` and 100.305 ms for the correlated lookup. The benefit was also clear for rare status filters. Both history approaches were competitive for the activity report, which needs current status only for the displayed examples. We accept the [measured write cost](README.md#measured-write-cost) and keep the transaction, row lock and integrity checks.
 
 ### Decision 2 — React with TypeScript, Vite, and plain CSS · 2026-12-21
 
@@ -55,7 +55,7 @@ I checked the backend requirements against the brief and asked for the summary a
 
 **Tradeoff.** This gives exact counts at query time and keeps writes simple. Each global summary still scans all jobs or the corresponding index entries. A cache can serve stale counts, a materialized view needs refreshing, and maintaining counters adds work to every create, status change, and delete.
 
-**When to revisit caching.** Benchmark the live query on representative seeded data using the plan checks in Decision 1.1. Measure both a single request and repeated requests. If repeated scans cause unacceptable delays or database load, compare a short-lived cache with the live baseline and decide how much staleness is acceptable.
+**When to revisit caching.** Keep the summary live. The first local summary GET took 13.636 ms after SQL measurement. The median of 21 further requests was 13.084 ms. Reconsider a short-lived cache if representative traffic causes unacceptable latency or database load and we can define how stale the counts may be.
 
 ### Decision 3 — The MCP server calls Django's REST API · 2026-12-21
 
@@ -83,7 +83,7 @@ I checked the backend requirements against the brief and asked for the summary a
 
 Use 16-character text fields for both statuses. Django and database checks will limit values to `PENDING`, `RUNNING`, `COMPLETED`, and `FAILED`. Enforce nonblank names in both layers. Text keeps the stored values readable. Job IDs distinguish runs with the same name.
 
-**Indexes to verify on seeded data**
+**Indexes retained after Phase 4B**
 
 | Table | Index | Purpose |
 | --- | --- | --- |
@@ -92,7 +92,7 @@ Use 16-character text fields for both statuses. Django and database checks will 
 | `JobStatus` | `(job_id, timestamp DESC, id DESC)` | Fetch one job's history, newest entry first. |
 | `JobStatus` | `(timestamp)` | Read events in a time window across jobs. |
 
-Keep Django's default `job_id` index as well. It overlaps with the history index and adds storage and write overhead, but removing it would add configuration without a measured benefit. Use the benchmarks in Decision 1.1 before finalizing the index choices.
+Keep Django's default `job_id` index as well. It overlaps with the history index and adds storage and write overhead. The comparison did not measure dropping it. Phase 4B found no reason to add indexes or change the cursor.
 
 **One Django function, two policies.** The regular REST API and dashboard allow any change between recognized statuses so reviewers can edit a job freely. The MCP write tool can only advance a job. It cannot move backward, reopen a `COMPLETED` or `FAILED` job, or switch between those outcomes. Django selects the policy and enforces it in the same function for both paths. Keep the transition rules out of the frontend and MCP server.
 
@@ -171,7 +171,7 @@ Compute the activity bounds once per call. Use the same inclusive start and excl
 
 ### Decision 8 — Read-only health report and repeatable sample data · 2026-12-21
 
-**Status.** Phase 4A implements the [sample loader](backend/jobs/management/commands/seed_jobs.py). The [skill](skills/job-health-report/SKILL.md) and [Codex installation steps](README.md#install-the-skill-in-codex-cli) are documented. Live agent checks and benchmarks are pending.
+**Status.** Phase 4A implements the [sample loader](backend/jobs/management/commands/seed_jobs.py). Phase 4B measured reads and writes on that dataset. The [skill](skills/job-health-report/SKILL.md) and [Codex installation steps](README.md#install-the-skill-in-codex-cli) are documented. Live agent checks are pending.
 
 **Skill.** Use the two read tools in Decision 6 for requests such as “health report”, “show recent job failures”, and “how are my jobs doing?” Never propose changing any job. A failure investigation would require logs we do not store. A lifecycle demo would introduce writes into a reporting task.
 
@@ -263,7 +263,7 @@ Compute the activity bounds once per call. Use the same inclusive start and excl
 
 **Verification.** All 20 Django tests passed on PostgreSQL. In a disposable database the initial migration applied, reversed, and reapplied. Ten repeats of the competing write test each produced one new event and one conflict. PostgreSQL showed the four planned indexes and Django's default `job_id` index. Reading current statuses used one query for both 1 and 25 jobs, with and without filtering.
 
-**Still to verify.** Direct bulk inserts bypass the shared functions. The seed must check every job against its latest event. Measure the rendered API response's query count and run the seeded query plans in Decision 1.1 before making performance claims.
+**Follow-up.** Phase 3A checked the rendered API response's query count. Phase 4A checked every seeded job against its latest event. Phase 4B measured the plans in Decision 1.1.
 
 ### Phase 3A — Job REST API and cursor pagination · 2026-12-22
 
@@ -277,7 +277,7 @@ Compute the activity bounds once per call. Use the same inclusive start and excl
 
 **Tradeoffs.** We maintain a small amount of PostgreSQL-specific SQL to compare the timestamp and ID as a pair. Both values are bound parameters. A page reads up to one extra row to check for more results. Previous requests read the nearest newer jobs first and reverse those rows for display. Page size defaults to 25 and is capped at 100. Live changes can affect later pages.
 
-**Verification.** All 39 tests passed. The regression test traverses 44 pages forward and back without gaps or duplicates. Each rendered list response took one query, including filtered lists. A separate disposable HTTP run verified plain PATCH (200), missing advance expectation (400), a stale expectation (409), and deletion (204). Seeded query plans are still pending.
+**Verification.** All 39 tests passed. The regression test traverses 44 pages forward and back without gaps or duplicates. Each rendered list response took one query, including filtered lists. A separate disposable HTTP run verified plain PATCH (200), missing advance expectation (400), a stale expectation (409), and deletion (204).
 
 ### Phase 3B — Live summary and activity reports · 2026-12-22
 
@@ -289,7 +289,7 @@ Compute the activity bounds once per call. Use the same inclusive start and excl
 
 **Consistency and alternatives.** Under PostgreSQL's [READ COMMITTED isolation](https://www.postgresql.org/docs/17/transaction-iso.html#XACT-READ-COMMITTED), separate reads can see different commits even inside Django's `transaction.atomic()`. A read-only REPEATABLE READ transaction would keep several ORM queries consistent but require extra round trips and careful evaluation of lazy querysets before leaving the transaction. One statement lets all parts of a report see the same snapshot without locking job rows or changing the connection's isolation level. Separate report requests can see different commits.
 
-**Cost.** We maintain some PostgreSQL-specific SQL. One statement can still scan or materialize many rows. The summary examines jobs or index entries, and the activity report counts the entire window before capping the examples. Check both plans on seeded data before changing indexes or adding a cache.
+**Cost.** We maintain some PostgreSQL-specific SQL. One statement can still scan or materialize many rows. The summary examines jobs or index entries, and the activity report counts the entire window before capping the examples. Phase 4B measured both plans.
 
 **Verification.** All 49 tests passed, including one database statement per report. A separate disposable HTTP check returned 13 failure events across 12 jobs with 10 examples. In another check we paused the activity statement inside PostgreSQL and committed a recovery and deletion from a second connection. The in-progress report retained the earlier counts and statuses. The next request reflected both changes.
 
@@ -303,7 +303,29 @@ Compute the activity bounds once per call. Use the same inclusive start and excl
 
 **Verification before commit.** The bulk load bypasses the shared status function. A left join with the newest event per job catches missing history and inconsistent statuses or update times. The same summary and activity queries used by the API must match independent expected counts, failure IDs and truncation. Any failure rolls back replacement. After commit the command prints expected and observed results and runs `VACUUM ANALYZE`. A maintenance failure reports that the data was committed.
 
-**Results.** All 58 tests passed. The [nine seed tests](backend/jobs/tests/test_seed.py) use 83 jobs, including every curated case. A separate full load and confirmed reseed matched [all expected numbers](README.md#sample-data-and-expected-results) over HTTP with no integrity errors. An ordinary POST received ID 120001 and its initial event received ID 358807. Repeating the seed and trying missing, invalid and inherited confirmation preserved that job, its status change and the counters. Query benchmarks remain for Phase 4B.
+**Results.** All 58 tests passed. The [nine seed tests](backend/jobs/tests/test_seed.py) use 83 jobs, including every curated case. A separate full load and confirmed reseed matched [all expected numbers](README.md#sample-data-and-expected-results) over HTTP with no integrity errors. An ordinary POST received ID 120001 and its initial event received ID 358807. Repeating the seed and trying missing, invalid and inherited confirmation preserved that job, its status change and the counters.
+
+### Phase 4B — Read and write measurements · 2026-12-22
+
+**Scope.** Reran the original cases alongside the maximum 168-hour window on one fresh, isolated seed at `c0bf294`. The [README tables](README.md#measured-reads) use this combined run. Captured the actual Django SQL and checked both history alternatives against it in a read-only, repeatable-read transaction. All 27 variants matched their corresponding results apart from moving observation times. Both history variants resolve timestamp ties by descending event ID.
+
+**Plan evidence.** The following counts come from the implemented queries. Buffer hits count accesses to cached blocks and can include repeated access to the same block. Each row uses the root plan total. All execution plans had zero shared block reads and zero temporary I/O.
+
+| Request | Work observed | Shared buffer hits |
+| --- | --- | ---: |
+| All jobs, first page | `job_newest_idx` returned 26 rows | 27 |
+| All jobs, after 100,000 | Same index sought directly to the cursor and returned 26 rows | 29 |
+| FAILED, first page | `job_status_newest_idx` returned 26 matches | 17 |
+| COMPLETED, first page | Same status index returned 26 matches | 28 |
+| Summary | Sequential scan of 120,000 jobs, grouped into four counts | 1,236 |
+| Activity, 24 hours | `history_timestamp_idx` located 7,806 events, followed by 10 job lookups | 102 |
+| Activity, 168 hours | Same index located 27,815 events, followed by 10 job lookups | 2,668 |
+
+**Alternatives.** The history-only summary used `history_job_newest_idx` to read 358,806 events in order, keeping one per job with `DISTINCT ON` (8,182 buffer hits). The correlated summary used that index once per job inside a single statement (481,236 hits). Both alternatives could restrict the history lookup to one page for unfiltered lists. With a status filter, they had to identify each candidate's latest status before deciding whether it belonged on the page. Filtering history for FAILED first would include recovered jobs.
+
+**Activity.** Keep the existing query and 168-hour ceiling. The longer window counted 67 failures across 66 jobs, independently checked against the same UTC bounds. Both plans estimated 39,867 window events. The estimate was closer on the longer window. Recheck the plan on a busier history table, especially if the window starts spilling to disk. The observed ranges for the three status approaches overlapped at both durations.
+
+**Write tradeoff.** Each of three database copies received the same distinct job IDs in the same order. The Django path used one transaction per change with synchronous commit enabled. The two controls suppressed the entire job save or saved only `updated_at`. Both retained the row lock, stale check and history insert. We verified the statements and committed events. The complete save reached 1,773 changes per second versus 2,368 without a job update and 1,794 updating the timestamp alone. Most of the measured difference appeared when adding the job update. The small difference between the two updates varied across rounds. After all 6,100 changes including warm-up on the implemented path, all 120,000 jobs matched their latest event and timestamp.
 
 ## Template for future decisions
 

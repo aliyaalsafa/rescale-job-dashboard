@@ -10,7 +10,7 @@ These are planned scenarios for a connected agent. They run separately from [`ma
 
 ## Reference 24-hour demo
 
-Phase 4A verified these counts against both REST endpoints on the full default seed in an isolated PostgreSQL database. The real-agent evaluation and query benchmarks are pending. Run the [health report skill](skills/job-health-report/SKILL.md) before changing any jobs.
+Phase 4A verified these counts against both REST endpoints on the full default seed in an isolated PostgreSQL database. Phase 4B measured [query and write performance](README.md#measured-reads). The real-agent evaluation remains pending. Run the [health report skill](skills/job-health-report/SKILL.md) before changing any jobs.
 
 **Prompt.** “Give me a read-only job health report for the last 24 hours. Separate current status from events during the window. Show recent failures and flag jobs that have since completed.”
 
@@ -31,7 +31,7 @@ On untouched data, the counts and order below hold for at least 16 hours from th
 
 The [loader](backend/jobs/management/commands/seed_jobs.py) checks each job against its latest history entry before committing. Compare the printed expected and observed totals below with [both live REST reports](README.md#sample-data-and-expected-results). Expect zero missing histories, status mismatches and update-time mismatches. Confirm that `VACUUM ANALYZE` finished for both tables after commit.
 
-Record `EXPLAIN (ANALYZE, BUFFERS)` results separately for an ordinary page, a status-filtered page, the live summary, and the activity report. Keep large loads outside `make test`. Benchmarking five million jobs is optional. Publish timings only for an actual measured dataset.
+The [168-hour measurement](README.md#measured-reads) includes older events that can age out of that rolling window. Use only the 24-hour counts below for the reference demo. Large loads and performance measurements stay separate from `make test`.
 
 ### Sample mix
 

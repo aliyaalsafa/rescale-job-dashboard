@@ -2,7 +2,7 @@
 
 This project will let people manage computational jobs in a dashboard and let an AI agent work with the same jobs through the Model Context Protocol (MCP).
 
-**Phase 4A** — The [job REST API](#dashboard-and-rest-api) supports creation, retrieval, status changes, deletion, filtering, cursor pagination, and [two read-only reports](#summary-and-activity-reports). Load [120,000 sample jobs](#sample-data-and-expected-results) to check both reports. The dashboard and MCP server are still pending. See the [design decisions](DECISIONS.md) and [read-only skill](skills/job-health-report/SKILL.md).
+**Phase 4B** — The [job REST API](#dashboard-and-rest-api) supports creation, retrieval, status changes, deletion, filtering, cursor pagination, and [two read-only reports](#summary-and-activity-reports). The [performance measurements](#measured-reads) cover 120,000 sample jobs. The dashboard and MCP server are still pending. See the [design decisions](DECISIONS.md) and [read-only skill](skills/job-health-report/SKILL.md).
 
 **PostgreSQL is required** for jobs and their status history. Django and Django REST Framework will serve the React and TypeScript dashboard and the Python MCP server through the same REST API.
 
@@ -424,7 +424,45 @@ Run [the documented scenarios](EVALS.md) separately with a connected agent. Thes
 - **REST API** — List jobs newest first by `created_at`, then by descending `id` for ties. Read `Job.current_status` directly. Django updates that field and appends the corresponding history entry in one transaction. Page requests avoid a global count.
 - **MCP** — For an overview of “all jobs,” `get_job_summary` groups jobs by current status in one live query and sums the counts for the total. This still scans jobs or index entries. For individual records, `list_jobs` returns one bounded page. The activity report counts the full window and caps only the examples at 10.
 
-Before finalizing the indexes or introducing a cache, compare PostgreSQL query plans and repeated requests on the reference dataset. See the [benchmark plan](EVALS.md#timing-and-seed-verification). No performance measurements have been recorded.
+### Measured reads
+
+The measurements cover **120,000 jobs and 358,806 history entries** on an Apple M3 running PostgreSQL 17.12 in Docker. The [sample loader](#sample-data-and-expected-results) ran `VACUUM ANALYZE` before measurement. We kept the stored status, existing indexes and live summary. The clearest benefits were filtering by a rare status and counting all jobs.
+
+All times are **median milliseconds**. The three SQL columns compare the implemented query with two ways to find the newest history entry. `DISTINCT ON` keeps the newest event per job in an ordered set. The correlated lookup uses an index to find one event per candidate job. The HTTP column measures only the implemented REST endpoint, including Django and the local round trip.
+
+| Request | Stored status SQL | `DISTINCT ON` SQL | Correlated SQL | Local HTTP |
+| --- | ---: | ---: | ---: | ---: |
+| All jobs, first page | 0.014 | 0.052 | 0.036 | 4.441 |
+| All jobs, after 100,000 | 0.016 | 0.094 | 0.057 | 4.507 |
+| FAILED, first page | 0.016 | 37.241 | 5.588 | 4.711 |
+| FAILED, after 1,000 matches | 0.018 | 35.982 | 3.924 | 4.743 |
+| COMPLETED, first page | 0.017 | 58.821 | 0.085 | 4.490 |
+| COMPLETED, after 100,000 matches | 0.021 | 42.874 | 0.070 | 4.683 |
+| Current status summary | 9.600 | 37.227 | 100.305 | 13.084 |
+| Activity, `hours=24` | 1.852 | 1.847 | 1.835 | 6.294 |
+| Activity, `hours=168` | 8.671 | 8.740 | 8.581 | 14.186 |
+
+- **Pages.** The stored queries fetched 26 rows for a 25-job page, including the extra row used to detect another page. The first FAILED page required 4,926 history lookups in the correlated version. The first COMPLETED page required only 66. Cursor positions were prepared before timing.
+- **Summary.** PostgreSQL scanned all 120,000 jobs once. The alternatives read all 358,806 history entries or performed 120,000 individual lookups. The exact summary still takes work proportional to the number of jobs.
+- **Activity.** The timestamp index located 7,806 events in 24 hours and 27,815 in 168 hours. The longer window included 67 failures across 66 jobs. All versions counted the full window and resolved current status for just 10 examples. The seven-day count is a rolling observation and can change as the seed ages.
+
+### Measured write cost
+
+One writer called the [Django status-change function](backend/jobs/services.py) on three separate copies of the seed. Each change locked a distinct COMPLETED job, checked its expected status, appended a RUNNING event and committed individually. Only the final job update varied. After 100 warm-up changes per copy, we timed 12 rounds of 500 changes per copy, rotating the order.
+
+| Job update after the history insert | Median changes per second | Range across rounds |
+| --- | ---: | ---: |
+| Skip the job update | 2,368 | 2,118–2,463 |
+| Update only `updated_at` | 1,794 | 1,664–1,895 |
+| Update `current_status` and `updated_at` together (implemented) | 1,773 | 1,572–1,814 |
+
+The full update reduced median throughput by about 25% compared with skipping the job update. That gap includes the whole extra SQL write. The two versions that updated the job had overlapping ranges, so this run gives little evidence of a separate cost for including `current_status` in the same statement. Only the implemented path kept both job fields consistent with history.
+
+### Measurement limits
+
+- SQL times use 11 shuffled repeats of [`EXPLAIN`](https://www.postgresql.org/docs/17/sql-explain.html) with `ANALYZE, BUFFERS, TIMING OFF` after an initial pass. They exclude planning and client time. All execution plans recorded zero shared block reads and zero temporary I/O. The data was warm.
+- HTTP times use 21 serial GETs per case after an initial request, over loopback to Django's development server. Writes include the Django transaction and commit, with no HTTP layer. The two write controls deliberately leave stale data and still read the stored status. They isolate the update cost and cannot serve as complete history-only implementations.
+- These results describe one machine and one synthetic workload. Cold caches, concurrent traffic, repeated writes to a busy job and larger datasets remain unmeasured. See the [decision log](DECISIONS.md#phase-4b--read-and-write-measurements--2026-12-22) for the query plans and tradeoffs.
 
 ## Time spent and AI usage
 
@@ -434,6 +472,6 @@ Total time and accessible session transcript or recording links are pending.
 
 ## Remaining work
 
-Next, measure the queries on seeded data. Then build the MCP server, dashboard, and their tests. Verify the complete clean checkout workflow and installed skill with a live agent. Measure full-stack cold runs before finalizing timeouts. The larger scale run is optional.
+Next, build the MCP server, dashboard, and their tests. Verify the complete clean checkout workflow and installed skill with a live agent. Measure full-stack cold runs before finalizing timeouts.
 
 See [DECISIONS.md](DECISIONS.md) for design choices and alternatives.
