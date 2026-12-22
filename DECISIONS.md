@@ -159,7 +159,7 @@ Compute the activity bounds once per call. Use the same inclusive start and excl
 
 **Job names.** Keep the full stored name for REST and the dashboard. Across MCP list, detail, and activity results, expose only `untrusted_job_name` and `name_truncated` for the name. Replace line breaks and unsafe controls with spaces, remove bidirectional formatting controls, preserve ordinary Unicode, then cap the result at 80 characters. Set the flag when truncation occurs. This limits exposure but cannot prevent prompt injection. Keyword stripping can miss paraphrases and damage legitimate names. Omitting all names would make the health report harder to use.
 
-**Targets.** Only one positive `job_id` may identify a write target. Reject names and arrays as selectors. Two jobs can share a name or an 80-character prefix, and one page cannot establish uniqueness. If the user provided only a name, resolve the ID with them before seeking approval for a change.
+**Targets.** Only one positive `job_id` may identify a write target. Reject names and arrays as selectors. Two jobs can share a name or an 80-character prefix, and one page cannot establish uniqueness. For a name-only change, ask for the numeric ID immediately and wait without searching. After receiving an ID, check the job's current status and obtain confirmation for the exact step.
 
 **Confirmation.** Every MCP write requires approval for the job ID, current status, and new status. When the host is known to present all three and require approval, use that prompt alone. If the prompt is missing, incomplete, or uncertain, the tool description instructs the agent to ask once in chat and wait for explicit approval. Always honor host controls. A refusal or no response means no write. Read tools need no additional confirmation under this policy.
 
@@ -171,11 +171,11 @@ Compute the activity bounds once per call. Use the same inclusive start and excl
 
 ### Decision 8 — Read-only health report and repeatable sample data · 2026-12-21
 
-**Status.** Phase 4A implements the [sample loader](backend/jobs/management/commands/seed_jobs.py). Phase 4B measured reads and writes on that dataset. The [skill](skills/job-health-report/SKILL.md) and [Codex installation steps](README.md#install-the-skill-in-codex-cli) are documented. Live agent checks are pending.
+**Status.** Phase 4A implements the [sample loader](backend/jobs/management/commands/seed_jobs.py). Phase 4B measured reads and writes on that dataset. The [skill](skills/job-health-report/SKILL.md) and [Codex installation steps](README.md#install-the-skill-in-codex-cli) are documented. The [first five read-only evaluations](EVALS.md#read-only-results--2026-12-22) led to a narrower skill description and a separate recovery column. We kept the MCP descriptions fixed during those report evaluations.
 
 **Skill.** Use the two read tools in Decision 6 for requests such as “health report”, “show recent job failures”, and “how are my jobs doing?” Never propose changing any job. A failure investigation would require logs we do not store. A lifecycle demo would introduce writes into a reporting task.
 
-**Report format.** Lead with the UTC activity interval and failure events versus distinct jobs. Follow with a status table separating current counts from 24-hour events, then a failures table with names in Markdown code spans. Limit recovery claims to the displayed jobs. End with a one-line caveat about truncation or the difference between current and historical failures.
+**Report format.** Lead with the UTC activity interval and failure events versus distinct jobs. Follow with a status table separating current counts from 24-hour events, then a failures table with names in Markdown code spans. Preserve the exact enum in **Current status**. Mark listed `COMPLETED` jobs as recovered in **Note** so the interpretation cannot displace the stored value. End with a one-line caveat about truncation or the difference between current and historical failures.
 
 **One rolling window.** The server determines the end of the report. The activity tool accepts only `hours`. A caller-selected end time and a second clock mode would complicate validation and testing. Capture one UTC reference instant per seed. Keep all recent events 1 to 8 hours before it and all older events at least 48 hours before it. The untouched data gives stable counts and example order for 16 hours after that instant. Reseeding refreshes the timestamps.
 
@@ -337,7 +337,7 @@ Compute the activity bounds once per call. Use the same inclusive start and excl
 
 **Isolation.** Publish MCP on loopback in development, validate the host and any supplied origin, and keep test traffic on the private Compose network. Neither MCP container has database credentials. The separate integration client uses small REST fixtures and compares structured results with their JSON text copy.
 
-**Verification.** [All 70 tests](README.md#automated-tests) passed. Changing a read-only hint in a disposable copy stopped startup before the suite ran and cleanup removed the test resources. A separate client on the host called all four tools on a disposable 120,000-job seed. It saw 13 failures across 12 jobs, examples 71–80 and both recoveries. A [real-agent evaluation](EVALS.md) is still pending.
+**Verification.** [All 70 tests](README.md#automated-tests) passed. Changing a read-only hint in a disposable copy stopped startup before the suite ran and cleanup removed the test resources. A separate client on the host called all four tools on a disposable 120,000-job seed. It saw 13 failures across 12 jobs, examples 71–80 and both recoveries. The later [real-agent evaluations](EVALS.md) checked how the agent interpreted these responses.
 
 ### Phase 5B — One conditional MCP write · 2026-12-22
 
@@ -380,6 +380,18 @@ The [four verification scenarios](README.md#verify-the-test-runner) passed on `b
 In another run, a test inserted only in the temporary clone raised the expected `AssertionError`. The runner returned a nonzero exit and finished cleanup. None of the four isolated projects left containers, networks or volumes behind.
 
 A separate checkout started all services with `make up` on Docker-assigned host ports. In its empty database, `make seed` verified 120,000 jobs and 358,806 history entries, with no missing history, status mismatches or timestamp mismatches. Through the Vite proxy, the first page had 25 rows and the Failed filter started with jobs #73 and #74. The seed and browser checks remain separate from `make test`.
+
+### Phase 7 — Skill discovery and recovery labels · 2026-12-22
+
+**Choice.** Narrow the skill description to last-day health and failure reports. Retain “How are my jobs doing?” for natural discovery. Copy the current status directly from the tool into **Current status** and show “recovered” separately in **Note**. This keeps the observed state visible while explaining how a completed job can appear in a failures table.
+
+**Alternatives.** Replacing `COMPLETED` with “recovered” hid a value the user needed. Requiring explicit skill invocation would lose natural discovery. Restricting `list_jobs` would interfere with legitimate listing tasks. The revised skill works with the existing MCP contract.
+
+**Verification.** [Three trials per prompt](EVALS.md#revised-skill-results) on one model produced 14/15 full passes. Natural discovery worked 3/3 times. All 12 reports separated status and recovery. A listing still selected the skill once. The [write trials](EVALS.md#write-safety-results) also showed that a one-page tool limit does not bound an agent's total reads.
+
+**Name-only changes.** The first agent fetched 2,605 pages to resolve a duplicate name. We updated both `list_jobs` and `advance_job` to ask for an ID before any lookup. Scanning more pages cannot establish which job the user intended, and a global page limit would interfere with normal browsing. [Three reruns](EVALS.md#name-only-write-reruns) made zero MCP tool calls. All three opened the local skill first. The normal listing still used one page and one summary. This guidance depends on the host and agent.
+
+**Write safety.** We kept the confirmation policy in the MCP host and tool description. In the [conflict trial](EVALS.md#write-safety-results), the agent relied on the verified host prompt and stopped after a 409. The [three timeout trials](EVALS.md#write-timeouts) used a temporary proxy outside the application. This let us distinguish a committed write with a lost reply from a request that never arrived. All three prompted for one step, checked the job once after the timeout and stopped without retrying. Other hosts may handle approvals differently.
 
 ## Template for future decisions
 
