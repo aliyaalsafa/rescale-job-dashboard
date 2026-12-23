@@ -1,25 +1,30 @@
 # Rescale Job Dashboard and MCP Server
 
-Browse computational jobs in the [dashboard](http://127.0.0.1:5173/) and let an AI agent work with the same jobs through the Model Context Protocol (MCP). **PostgreSQL is required**. Django and Django REST Framework serve both clients through one [REST API](#dashboard-and-rest-api).
+Manage computational jobs in a React and TypeScript dashboard, or ask an AI agent for a 24-hour health report. Both clients use the same Django REST Framework API and PostgreSQL database. The dashboard supports creation, status changes and deletion. The Model Context Protocol (MCP) server exposes four reads and one conditional, forward-only status change.
 
-Use the dashboard to create, filter, update and delete jobs. The [five MCP tools](#tools-and-results) include four reads and a single conditional write. Try the [dashboard walkthrough](#check-the-dashboard-by-hand) or [health report skill](#connect-the-mcp-server-and-run-the-report) on the sample data. See the [design decisions](DECISIONS.md) and [measurements on 120,000 jobs](#measured-reads).
+[Agent setup](#connect-an-agent-and-install-the-skill) · [MCP design](#mcp-design) · [Tests](#automated-tests) · [Performance](#performance-with-millions-of-jobs) · [Time and AI usage](#time-spent-and-ai-usage)
 
 ## Build, run, and test
 
-The clean-machine prerequisites are Make, Docker with a running engine, Docker Compose v2, and Bash. Docker runs Python, Node and PostgreSQL. The first build downloads images and Python and npm dependencies.
+You need **Make, Bash, Docker and Docker Compose v2**. Start the Docker engine before running the commands below. Docker runs Python, Node and the required PostgreSQL database. The first build needs internet access to download images and dependencies.
 
-Run these commands from the repository root. The test suite runs independently and cleans up its own database.
+Run these commands from the repository root. `make test` runs independently with its own disposable database. It needs no `.env`, seed, AI agent or API key.
 
 ```bash
 make test
 make up
+make seed
 ```
 
-Open the [job dashboard](http://127.0.0.1:5173/). On a fresh installation, expect **No jobs yet**. Run `make seed` and click **Refresh** to see the [sample jobs](#sample-data-and-expected-results).
+**Try the demo before editing any jobs.** On an empty database, `make seed` loads [120,000 jobs](#sample-data-and-expected-results). If jobs or history already exist, it leaves them untouched.
 
-For a backend check, open [the health endpoint](http://127.0.0.1:8000/health/). Expect HTTP 200 and `{"status":"ok","database":"ok"}`. If Django cannot query PostgreSQL, it returns HTTP 503 without exposing connection details.
+1. Open the [dashboard](http://127.0.0.1:5173/) and click **Refresh**. Select **Failed** to see 1,210 currently failed jobs, 25 at a time.
+2. [Connect an agent and install the skill](#connect-an-agent-and-install-the-skill) using `http://127.0.0.1:8001/mcp`. Ask “How are my jobs doing?” The fresh sample has **13 failure events across 12 jobs** in the last 24 hours. Jobs 71 and 72 have since completed.
+3. Try **New job**, click its status badge to change it, then delete the demo job. The [dashboard walkthrough](#check-the-dashboard-by-hand) also covers conflicting edits and API errors.
 
 **Slow first download?** Use `make test TEST_TIMEOUT_MINUTES=60` to raise the overall limit to 60 minutes. The extra time goes to image pulls, dependency installs, and Docker builds. [Startup, tests, and cleanup](#test-timeouts) keep their own shorter limits.
+
+For a backend check, open [Django health](http://127.0.0.1:8000/health/). Expect HTTP 200 and `{"status":"ok","database":"ok"}`. A failed database check returns HTTP 503.
 
 | Task | Command | Behavior |
 | --- | --- | --- |
@@ -178,7 +183,7 @@ After `make up`, open [the summary](http://127.0.0.1:8000/api/jobs/summary/) and
 
 For example, a job that failed twice in the last 24 hours and then completed contributes two FAILED events, one distinct failed job, and one COMPLETED job in the current summary. Deleting it removes its history from subsequent reports.
 
-Each [report query](backend/jobs/queries.py) uses one PostgreSQL statement. The database supplies `as_of` or `window_end` at statement start. A change committed while the activity statement runs cannot change just the examples halfway through. The summary and activity requests have independent snapshots, so their timestamps can differ.
+Each [report query](backend/jobs/queries.py) uses one PostgreSQL statement. The database supplies `as_of` or `window_end` at statement start. The activity counts and examples share a snapshot even if a job changes mid-request. The summary and activity requests have independent snapshots, so their timestamps can differ.
 
 ### Error responses
 
@@ -220,7 +225,7 @@ On an empty database, the [Django command](backend/jobs/management/commands/seed
 | Current jobs | 300 | 600 | 117,890 | 1,210 | 120,000 |
 | Status events in the last 24 hours | 3,000 | 2,703 | 2,090 | 13 | 7,806 |
 
-Expect **358,806 history entries**, zero missing histories, and zero status or update-time mismatches. The 1,210 currently failed jobs include 1,200 older failures, including job 83, and 10 recent ones. The 13 recent failures belong to **12 distinct jobs**. Expect IDs 71 through 80 in order, with 71 and 72 now completed and `recent_failures_truncated=true`. See [the complete sample mix](EVALS.md#sample-mix).
+Expect **358,806 history entries**, zero missing histories, and zero status or update-time mismatches. Of the 1,210 currently failed jobs, 1,200 failed before the window (including job 83) and 10 failed recently. The 13 recent failure events belong to **12 distinct jobs** because job 71 failed twice. Expect IDs 71 through 80 in order, with 71 and 72 now completed and `recent_failures_truncated=true`. See [the complete sample mix](EVALS.md#sample-mix).
 
 All recent events are 1 to 8 hours before the seed reference time. The report always uses a live, rolling window. Run it within 16 hours of the printed reference time, before testing writes, to compare with these counts.
 
@@ -242,7 +247,7 @@ ln -s ../../skills/job-health-report .agents/skills/job-health-report
 test -f .agents/skills/job-health-report/SKILL.md && echo "Skill linked"
 ```
 
-Open a fresh Codex session from the same directory. Type `$` and check that `job-health-report` appears. The link stays local to this checkout.
+The link stays local to this checkout. Start Codex after registering the server in the next step.
 
 ### Connect the MCP server and run the report
 
@@ -254,11 +259,11 @@ codex mcp list
 codex
 ```
 
-In Codex, use `/mcp` to check that `rescale_jobs` is connected and exposes the four read tools and `advance_job`. The report uses only two reads. Enter this prompt in the chat.
+In Codex, use `/mcp` to check that `rescale_jobs` is connected and exposes the four read tools and `advance_job`. Type `$` to confirm that `job-health-report` appears. To select the skill explicitly, enter this prompt.
 
 > $job-health-report Give me the last 24 hours of job health. Show recent failures and flag jobs that have since completed.
 
-Expect **13 failure events across 12 distinct jobs**. The 10 examples should be jobs 71 through 80, newest failure first. Jobs 71 and 72 should show COMPLETED. Job 83 failed 48 hours before seeding and should appear only in the current counts. The report should issue no writes.
+Expect **13 failure events across 12 distinct jobs**. The 10 examples should be jobs 71 through 80, newest failure first. Jobs 71 and 72 should show `COMPLETED` under **Current status** and `recovered` under **Note**. Job 83 failed 48 hours before seeding and should appear only in the current counts. The report uses two reads and should issue no writes.
 
 ## MCP design
 
@@ -335,13 +340,13 @@ Django uses one shared function for both status routes. It locks the job and che
 - **Missing, incomplete, or uncertain host prompt.** Ask once in chat, for example, “Move job #42 from RUNNING to COMPLETED?” Wait for an explicit yes. Honor any host approval control that also appears. A refusal or no response means no write.
 - **Intermediate step.** If asked to complete a pending job, explain that only the move to RUNNING is available. Use the same confirmation rule for that step. Stop after it and wait for a separate instruction to complete the job.
 
-**The backend cannot tell whether two valid writes came from one user instruction.** Django rejects a direct jump from `PENDING` to `COMPLETED`, but it could accept two separate requests that go through `RUNNING`. Direct REST requests are subject to the API's own permissions.
+**The backend cannot tell whether two valid writes came from one user instruction.** Django rejects a direct jump from `PENDING` to `COMPLETED`, but it could accept two separate requests that go through `RUNNING`. A client with direct access to the unauthenticated local REST API can also use PATCH or DELETE. Keep the services on loopback.
 
 ## Testing plan
 
 ### Automated tests
 
-Run `make test` from the repository root with Docker running. No `.env`, `make up`, `make seed`, host Python, Node, agent, or API key is needed.
+Run `make test` from the repository root with Docker running. The suite includes **85 tests** across the frontend (8), Django (58) and MCP (19). The integration tests use a real MCP client over HTTP.
 
 Use the same command in a terminal and in CI. The runner supplies empty input to its background processes. This keeps Docker from trying to read your keyboard after migrations. Output still goes to your terminal.
 
@@ -351,7 +356,10 @@ Before any tests run, a separate client container initializes an MCP session and
 
 The [frontend image](frontend/Dockerfile) uses `npm ci` and the [lockfile](frontend/package-lock.json) during the build. A disposable container runs `npm run typecheck`, `npm test` and `npm run build` after service readiness. These checks run without a browser. See the separate [manual dashboard checks](#check-the-dashboard-by-hand).
 
-The runner then checks Django configuration, applied migrations, and whether any model changes lack migrations. The suite includes **85 tests** across the frontend (8), Django (58) and MCP (19).
+The runner then checks Django configuration, applied migrations, and whether any model changes lack migrations.
+
+<details>
+<summary>Test coverage by file and MCP response fields</summary>
 
 - [Frontend tests](frontend/tests/jobWrites.test.mjs) use Node's built-in test runner and replace `fetch` with recorded requests and sample responses. They check name boundaries, POST, conditional PATCH, DELETE, field errors, conflicts, missing jobs and lost replies.
 - [Health tests](backend/config/tests.py) verify a real PostgreSQL query, a 503 response that omits database error details, and rejection of POST.
@@ -376,9 +384,11 @@ The integration tests compare structured data and JSON text for successful respo
 | `get_job_activity` | UTC `window_start` and `window_end`, all four counts in `events`, `distinct_jobs_failed`, `recent_failures` and `recent_failures_truncated`. Cases include empty results, repeat failures, recovery and 11 distinct failures with 10 examples. |
 | Recent failures | One row per job, newest failure first, with `job_id`, the two name fields, UTC `last_failed_at` and `current_status`. |
 
+</details>
+
 #### Test timeouts
 
-Before the first Docker command, the runner reserves **60 seconds for cleanup** inside the overall limit. With a provisional 30-minute limit, all earlier work must stop by minute 29. Even if the tests time out at that exact point, cleanup still gets the full minute. We'll revisit the timing estimates after measuring a real cold run.
+Before the first Docker command, the runner reserves **60 seconds for cleanup** inside the overall limit. With the default 30-minute limit, all earlier work must stop by minute 29. Even if the tests time out at that exact point, cleanup still gets the full minute. The phase budgets remain provisional for a first run with no cached images.
 
 | Phase | Time allowed |
 | --- | --- |
@@ -417,7 +427,9 @@ Remove only the disposable project and its database with `make clean COMPOSE_PRO
 
 ### Verify the test runner
 
-**Verified on commit `b10c638`.** All four scenarios below passed with Docker's existing image cache. A separate clean checkout also passed `make up` and `make seed`. The Vite proxy returned 25 jobs on page one and 1,210 failed jobs in the summary. See the [verification record](DECISIONS.md#phase-6-verification--2026-12-22).
+**Verified on commit `d08538d`.** All four scenarios passed, including cleanup after an intentional assertion failure. A separate clean checkout passed `make up` and `make seed`. The dashboard displayed 25 jobs on page one and 1,210 failed jobs in the summary.
+
+In a separate run with Docker Compose v2.40.3 on Apple Silicon, all 85 tests passed from a clean clone in a path with spaces. The runner reported 18 seconds for pull and build, 6 for startup, 11 for checks and 4 for cleanup. The build cache started empty. Docker already had the PostgreSQL image, so the 39-second total excludes a full first download.
 
 **Optional developer check.** Run `bash scripts/verify-test.sh` from the repository root after committing the changes you want to check. The [script](scripts/verify-test.sh) uses Git to clone the local commit into temporary directories and discards its copies afterward. It checks each run for leftover containers, networks, and volumes. Git and this script are outside the reviewer's `make test` path.
 
@@ -539,14 +551,20 @@ The full update reduced median throughput by about 25% compared with skipping th
 
 ## Time spent and AI usage
 
-I used Codex to compare design options, implement the project in reviewable phases, write tests and documentation, and investigate failures. I reviewed the plans, chose the interactions and ran the app locally. The [decision log](DECISIONS.md) records the tradeoffs and verification for each phase.
+I spent approximately **6 hours** on the project, excluding breaks. The [Codex conversation transcript](docs/Rescale-conversation.html) includes my prompts, the responses, progress updates and the decisions I made along the way.
 
-During design review, I corrected the initial summary to make PostgreSQL mandatory. We also revisited the suggestion to look up the latest history entry per job. Global filtering and counts made the cost of those lookups important, so we chose to store the current status alongside the full history. Later, running `make test` in my own terminal exposed a hang after migrations that an earlier run had missed. The [runner](scripts/test.sh) now gives background Docker commands empty input.
+To read the transcript on GitHub, select **Download raw file** and open the saved HTML file in a browser. The screenshots and interactive chart work offline.
 
-Total time and accessible session transcript or recording links are pending.
+I asked Codex to explain the options and tradeoffs before implementing each phase, and scaffolded design choices and decisions which are recorded in the [decision log](DECISIONS.md). I reviewed the plans, chose the dashboard interactions and ran the app and tests locally. Codex helped implement the features, write the tests and investigate failures.
+
+- **Data model.** I corrected the initial reading of the PostgreSQL requirement and challenged the proposal to look up the latest status for every job. Filtering and global counts led me to store `current_status` alongside history. We [measured the read benefit and write cost](#measured-reads) on 120,000 jobs.
+- **Test reliability.** My terminal hung after migrations even though the earlier automated run passed. We traced the difference to terminal input. The [runner](scripts/test.sh) now gives background commands empty input and prints container states and logs on a timeout.
+- **Agent behavior.** A real agent fetched 2,605 pages before asking which of two jobs to change. I asked for an ID check before any lookup. In [three reruns](EVALS.md#name-only-write-reruns), it asked for the numeric ID without calling a job tool. It still opened the local report skill first.
 
 ## Remaining work
 
-Review [unnecessary report skill selection](EVALS.md#name-only-write-reruns) and repeat the agent evaluations with another host. Measure a full run with an empty Docker cache before finalizing the `make test` timeouts.
+- Repeat the [agent evaluations](EVALS.md) on a second host, especially skill selection and write approvals.
+- Measure startup with no cached images on another machine before revising the timeouts.
+- Add a dashboard history view so users can inspect repeat failures and recoveries for one job. The current dashboard shows the latest state and supports filtering by status.
 
-See [DECISIONS.md](DECISIONS.md) for design choices and alternatives.
+See the [decision log](DECISIONS.md) for the alternatives considered and how each choice was tested.
